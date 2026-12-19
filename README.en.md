@@ -2,15 +2,17 @@
 
 [简体中文](README.md) · **English**
 
-**Create, review, and rebuild 3D character stills with Codex CLI and Blender.**
+**Strata is a local toolkit for coordinating AI agents, independent reviews, and reproducible builds.**
 
-Strata is a command-line tool that runs on your machine. You supply a base mesh, reference images, and a visual brief. Strata starts separate Codex sessions to build and review the scene. You can keep editing the scene in Blender or rebuild it from source to check whether you can reproduce the render.
+You define the goal and the deliverables. Strata uses Codex CLI to assign production and review to separate sessions. It keeps the inputs, outputs, and verification records for each version so you can see what a revision fixed and which details are worth preserving.
 
-Strata is experimental. Each run produces one still, with an initial draft and up to two rounds of revisions. Bring your own character assets. CLI messages and review reports are currently in Chinese.
+**The first supported workflow creates character stills in Blender.** Supply a base mesh, reference images, and a visual brief to produce a still image, an editable Blender scene, and a script that rebuilds it. Each run supports an initial draft and up to two rounds of revisions. Bring your own character assets.
 
-[Workflow](#workflow) · [Quick start](#quick-start) · [Results](#results) · [Configuration](#configuration) · [Repository layout](#repository-layout) · [FAQ](#faq) · [Development and testing](#development-and-testing) · [MIT license](LICENSE)
+Strata is experimental. CLI messages and review reports are currently in Chinese.
 
-## Workflow
+[Blender workflow](#blender-workflow) · [Quick start](#quick-start) · [Results](#results) · [Configuration](#configuration) · [Other applications](#other-applications) · [Repository layout](#repository-layout) · [FAQ](#faq) · [Development and testing](#development-and-testing) · [MIT license](LICENSE)
+
+## Blender workflow
 
 | Stage | What Strata does | What you can check |
 | --- | --- | --- |
@@ -170,6 +172,19 @@ Strata resolves each setting in descending order of priority — **command-line 
 The default machine configuration path is `${XDG_CONFIG_HOME:-$HOME/.config}/strata/machine.toml`. Project settings go in `$PROJECT/project.toml`. Specify a model ID explicitly. Reasoning effort defaults to `high`. The author has 1–60 minutes per round and each reviewer has 1–20 minutes. Both limits default to the maximum.
 
 Only the machine configuration and command line can set host executable paths and the shared lock. If you customize the lock and run the [Blender tools](src/strata/tools/README.md) manually, set `STRATA_GPU_LOCK` to the same path.
+
+## Other applications
+
+`./strata init` creates general project templates. The remaining commands currently expect a Blender still-image project with a base mesh and reference images. They check for `scene.blend`, `render.png`, and `src/build.py`. The examples below are possible extensions. Each would require code changes.
+
+The same approach can carry over to other domains. Separate production from review, keep evidence for each version, and reproduce the result in an independent environment. Start by defining what the author must deliver and how a reviewer can verify it.
+
+| Area | Possible deliverables | Example of independent verification |
+| --- | --- | --- |
+| 3D modeling | Editable model, materials, and exported asset | Import the asset into an empty scene and check scale, normals, and material references. |
+| Animation and video | Animated scene or editing project and final video | Check frame rate, duration, and motion continuity. Render a selected sequence again. |
+| Games | Source project, playable build, and recorded inputs | Build from source, replay the same inputs, and check key game states and win or loss conditions. |
+| Backend services | Service code, API contract, and database migrations | Apply migrations to a temporary database, call the API, and check both responses and stored data. |
 
 ## Repository layout
 
