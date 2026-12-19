@@ -1,100 +1,232 @@
 # Strata
 
-Strata 是一个实验性的 Blender 角色静帧工作流。给定底模、参考图和画面需求，作者通过 Codex CLI 制作可编辑的 3D 场景。视觉审核员独立看图，工程审核员检查场景、复渲结果和源码重建结果。返修时另开会话，对新旧图做随机 A/B 盲审。
+**用 Codex CLI 和 Blender 制作、审核和重建 3D 角色静帧。**
 
-当前范围是单张静帧，支持初稿和最多两轮返修。仓库只提供程序、通用模板、配置示例和测试，素材由使用者提供。
+Strata 是一个运行在本地的命令行工具。你提供角色底模、参考图和画面需求，Strata 调度独立的 Codex 会话完成制作与审核。你可以打开 Blender 场景继续编辑，也可以从构建脚本重新生成场景，检查渲染结果能否复现。
 
-## 运行条件
+当前为实验版本。每个工单制作一张静帧，支持一版初稿和最多两轮返修。仓库不附带角色素材。
 
-- 使用 Bash、uv 和 Python 3.11 以上版本。uv 会按脚本声明准备 Pillow 和 NumPy，首次运行可能需要下载依赖。
-- 完整派发依赖 Linux x86_64、root 权限、可创建私有挂载和 PID 命名空间的环境，以及 util-linux 的 `unshare`、`setpriv`、`flock` 等工具。普通受限容器可能无法运行。
-- 使用 Linux 原生 Blender 解包目录。工具测试使用 Blender 4.5.9。先运行设备检查，再决定是否启用 Cycles CUDA。当前 GPU 设备挂载针对 WSL，其他环境请先验证 CPU 路径。
-- 需要兼容的 Codex CLI、已登录的账号和可用的模型标识。隔离脚本按 Linux x64 的 `bin/codex` 和 `codex-path/rg` 布局定位运行时，支持相应的 npm 安装布局。本地隔离测试使用 CLI 0.179.0。
+[工作流程](#工作流程) · [快速开始](#快速开始) · [查看结果](#查看结果) · [配置](#配置) · [仓库结构](#仓库结构) · [常见问题](#常见问题) · [开发与测试](#开发与测试) · [MIT 许可](LICENSE)
 
-**只在可信的专用环境中运行。** 派发使用私有文件系统视图，CLI 在其中以 `danger-full-access` 运行。在线会话能联网，也能读取只读挂载的 `auth.json`。隔离主要用于控制各角色看到的材料，不能防御恶意脚本或输入。请确认素材可提供给模型服务，再使用会消耗账号额度的 `draft`、`review` 和 `repair`。
+## 工作流程
 
-## 准备第一张静帧
+| 阶段 | Strata 做什么 | 你可以检查什么 |
+| --- | --- | --- |
+| 准备 | 复制需求、底模与参考图，记录尺寸、模型、工具路径和文件校验值 | 本次运行使用的输入和设置 |
+| 制作 | 作者会话在独立工作目录中编写 Blender 脚本并渲染 | 成图 `render.png`、场景 `scene.blend` 和构建入口 `src/build.py` |
+| 视觉盲审 | 审核员只根据画面需求、匿名成图和参考图判断，不接触源码与制作日志 | 构图、造型、遮挡等问题和值得保留的细节 |
+| 工程审核 | 检查几何，将原场景复渲，再用底模和源码从零重建、渲染 | 两次渲染相对交付图的像素差异，以及场景是否可编辑、可重建 |
+| 返修 | 新会话根据反馈修改场景。除视觉和工程审核外，Strata 还会将相邻两版随机标为 A、B，交给独立会话比较 | 哪些细节改善了，哪些细节在修改中丢失了 |
 
-从仓库根目录执行。项目、工单和复现输出分别使用仓库外的独立目录。
+例如，调整刘海可能让眼睛更清晰，也可能削弱发丝的层次。返修后的对比报告会记录两个方向的得失。审核完成后，Strata 才把 A、B 标签对应回实际版本。
+
+## 快速开始
+
+### 1. 检查环境
+
+克隆仓库或解压源码后，在仓库根目录打开 Bash。直接使用 `./strata`，无需全局安装。只想先了解命令和建项流程，可以先安装 [uv](https://docs.astral.sh/uv/) 并运行以下两条命令。
 
 ```bash
 ./strata --help
-D="$(mktemp -d)"
-echo "$D"
-P="$D/project"
-R="$D/run"
-./strata init "$P"
-cp configs/project.example.toml "$P/project.toml"
-mkdir "$P/ref" "$P/assets"
+bash tests/run_tests.sh core
 ```
 
-`init` 创建新目录并写入 `AGENTS.md` 和 `TOOLS.md`。保留这两份模板的原始内容。上例使用临时目录，长期项目请将 `D` 设为自己的持久目录。
+完整制作流程还需要以下环境。
 
-1. 在 `$P/brief.md` 写画面目标，避免作者身份、模型名、宿主路径和历史审核意见。
-2. 把已转正的静帧参考图放入 `$P/ref/`。支持 JPEG 和不超过 8 位的 PNG。
-3. 把独立的 GLB 底模放到 `$P/assets/base.glb`。也可以在项目配置里指定二进制 FBX。
-4. 检查项目配置里的输出尺寸。将下面两个示例值换成本机路径和账号可用的模型标识。已在配置文件中指定时可省略对应参数。
+| 依赖 | 要求 |
+| --- | --- |
+| 操作系统 | Linux x86_64，具备 root 权限，可创建私有挂载、PID 和网络命名空间。需要 Bash 以及 `unshare`、`setpriv`、`flock` 等工具 |
+| Python | 3.11 或更高版本。uv 按脚本声明准备 Python、Pillow 和 NumPy，首次运行可能需要联网 |
+| [Blender](https://download.blender.org/release/Blender4.5/) | Linux 原生解压版，保留完整安装目录。工具测试使用 4.5.9 |
+| [Codex CLI](https://github.com/openai/codex) | 已登录的账号和可用的模型标识。隔离测试使用 0.179.0，需兼容的 Linux x64 运行时布局 |
+
+> [!WARNING]
+> 请在可信的专用环境中运行。Strata 用私有挂载控制各角色能看到的文件。在线 Codex 会话以 `danger-full-access` 运行，可以联网，也可以读取只读挂载的 `auth.json`。请只使用可信的代码、底模和获准提供给模型服务的素材。
+
+将下面的 Blender 路径改为本机的可执行文件路径。设备检查会列出 Cycles 可用设备。当前 GPU 挂载针对 WSL，使用 CUDA 前请先确认设备可见。
 
 ```bash
 export BLENDER_BIN=/opt/blender/blender
 bash src/strata/tools/blender.sh doctor
-./strata prepare "$P" "$R" --blender "$BLENDER_BIN" --model your-model-id
-./strata status "$R"
+codex --version
 ```
 
-`prepare` 复制输入，记录路径、校验值、角色模板和有效配置。它不会调用模型。启动新任务时使用新的工单目录。
+### 2. 创建项目并放入素材
 
-## 制作与复核
+**项目**存放可重复使用的需求和素材。**工单**保存某一次运行的输入副本、各版作品和审核记录。两者都放在源码仓库之外，工单也要放在项目目录之外。
+
+以下命令会在 `$HOME/strata-work/` 下创建一个新目录并打印路径。请在同一个 Bash 会话中执行，先把两个 `/path/to/` 示例路径换成自己的素材路径。
 
 ```bash
-./strata draft "$R"
-./strata review "$R" v0
-./strata status "$R"
+mkdir -p "$HOME/strata-work"
+WORK="$(mktemp -d "$HOME/strata-work/portrait.XXXXXXXX")"
+echo "$WORK"
+PROJECT="$WORK/project"
+RUN="$WORK/run-001"
+
+./strata init "$PROJECT"
+cp configs/project.example.toml "$PROJECT/project.toml"
+mkdir -p "$PROJECT/assets" "$PROJECT/ref"
+cp /path/to/base.glb "$PROJECT/assets/base.glb"
+cp /path/to/reference.png "$PROJECT/ref/01.png"
+
+cat > "$PROJECT/brief.md" <<'BRIEF'
+制作一张角色半身像。使用浅灰背景，主光来自左上方。
+保留参考图中的发型轮廓和服装配色，双眼清晰可见。
+BRIEF
 ```
 
-查看 `$R/v0/result.md` 或机器可读的 `decision.json`。当前版本有 P0 或 P1 问题且证据完整时，结论为 `revise`，执行以下两步。下一轮将版本号顺延到 `v1` 和 `v2`。
+- **底模**支持独立的 GLB 或二进制 FBX。使用 FBX 时，同步修改 `project.toml` 中的 `base` 路径。
+- **参考图**至少一张，可放多张 JPEG 或 8 位及以下的 PNG。请先将图片旋转到正确的显示方向。
+- **需求**只写画面目标。请勿写入作者身份、模型名、宿主路径或历史审核意见。
+- **尺寸**在示例配置中为 1440 × 1800 像素，可修改 `project.toml` 的 `[render]` 部分。
+
+`init` 需要一个尚不存在的项目目录。请保留它生成的 `AGENTS.md` 和 `TOOLS.md` 原文，`prepare` 会校验两份模板。
+
+### 3. 准备工单
+
+将 `your-model-id` 换成账号可用的模型标识。到这一步为止，Strata 不会调用在线模型。
 
 ```bash
-./strata repair "$R" --from v0
-./strata review "$R" v1
+./strata prepare "$PROJECT" "$RUN" --blender "$BLENDER_BIN" --model your-model-id
+./strata status "$RUN"
 ```
 
-`accepted` 表示通过。通过后如有新需求，返修时追加 `--change 需求文件`。`incomplete` 表示证据不足，请先用 `status` 核对记录。只有确认首审调度器因外部故障退出且原时限尚未结束时，才使用 `review "$R" v0 --recover-interrupted` 尝试补审一次。
+`prepare` 会保存本次输入和有效配置。修改项目设置后，使用新的工单目录（如 `$WORK/run-002`）再次运行 `prepare`。已有工单继续使用准备时的设置。
 
-交付快照位于 `$R/v0/snapshot/`，包含 `render.png`、`scene.blend` 和 `src/` 下的 Python 与 JSON 文件。作者放在 `$R/work/v0/studies/` 的研究脚本仅留在本地。用以下命令独立复渲并从源码重建，无需派发模型。结果在 `$D/reproduction/package/comparison.json`。
+### 4. 制作并审核初稿
+
+**从这里开始会消耗模型额度。** `draft` 启动作者会话，`review` 为初稿分别启动视觉和工程审核。等待每条命令成功完成后再执行下一条。
 
 ```bash
-./strata reproduce "$R" v0 "$D/reproduction"
+./strata draft "$RUN"
+./strata review "$RUN" v0
+./strata status "$RUN"
+cat "$RUN/v0/result.md"
 ```
 
-## 配置与隐私
+## 查看结果
 
-优先级从高到低为 `prepare` 命令行参数、项目配置、本机配置、程序默认值。TOML 内的相对路径以该文件所在目录为准。命令行相对路径以当前目录为准。
+先打开 `$RUN/v0/snapshot/render.png` 看成图，再阅读 `$RUN/v0/result.md`。要接入自己的工具，可读取同目录的 `decision.json`。
 
-| 范围 | 位置 | 用途 |
+```text
+run-001/
+├── case.json                   # 本次使用的模型、预算、路径和角色模板
+├── input/                      # 底模、参考图和工具的副本
+├── work/v0/                    # 作者工作区，studies/ 中的研究脚本仅留在本地
+└── v0/                         # 返修后会新增同级的 v1/、v2/
+    ├── snapshot/
+    │   ├── render.png          # 交付图
+    │   ├── scene.blend         # 可编辑场景
+    │   └── src/build.py        # 构建入口，同目录可含其他 Python 和 JSON 文件
+    ├── author/                 # 制作记录
+    ├── visual/                 # 视觉盲审记录
+    ├── engineering/package/    # 几何报告、复渲图、重建图和差异数据
+    ├── result.md               # 审核摘要
+    └── decision.json           # 结构化结论
+```
+
+| 结论 | 含义 | 下一步 |
 | --- | --- | --- |
-| 仓库 | `src/strata/` | 通用角色模板、交付格式、隔离和复核逻辑 |
-| 本机 | [machine.example.toml](configs/machine.example.toml) | Blender、Codex、共享锁和默认模型 |
-| 项目 | [project.example.toml](configs/project.example.toml) | 素材、尺寸、时间预算、模型和推理强度 |
-| 单次工单 | `prepare --help` | 覆盖本次设置，结果写入工单的 `case.json` |
+| `accepted` | 证据完整，当前版本没有 P0 或 P1 问题 | 检查交付物。若需求有变，可通过 `--change` 提交新需求 |
+| `revise` | 存在影响核心结果的 P0 问题或显著影响质量的 P1 问题 | 查看 `issues` 和 `keep`，有剩余轮次时启动返修 |
+| `incomplete` | 审核报告指出关键证据不足 | 运行 `status` 核对记录，查明缺口后再处理 |
 
-本机配置默认读取 `${XDG_CONFIG_HOME:-$HOME/.config}/strata/machine.toml`，也可指定 `--machine 路径`。项目配置为 `$P/project.toml`。两份配置均可省略。项目无法指定宿主可执行文件和共享锁。模型需显式提供，推理强度默认 `high`。作者每轮限时 1–60 分钟，审核每角色 1–20 分钟，默认取上限。直接调用 Blender 包装脚本时可设置 `STRATA_GPU_LOCK`，与本机配置的锁保持一致。
+### 返修与版本对比
 
-凭据由 Codex CLI 管理，切勿写入 TOML。调度器默认保存原始 `*.events.jsonl`。工单还含宿主路径、参考图、提示词和工具输出。模型声明缺失时，收据只能确认请求参数，不能证明后端实际使用的模型。请将整个工单留在本地，分享作品前另行检查文件内容与元数据。保留建单时的程序版本和运行路径，避免移动工单后影响收据复核。
+如果初稿的结论是 `revise`，运行以下命令。第二轮返修将 `--from v0` 改为 `--from v1`，审核目标改为 `v2`。
+
+```bash
+./strata repair "$RUN" --from v0
+./strata review "$RUN" v1
+cat "$RUN/v1/result.md"
+```
+
+返修版额外生成 `compare/`。可在 `decision.json` 的 `losses` 中查看两版各自损失的细节。已通过的版本若要继续修改，需在 `repair` 命令后追加 `--change "$WORK/change.md"`，文件中只写新的画面要求。
+
+### 独立复现
+
+要验证某一版能否从源码重建，可指定一个位于仓库和工单之外的新目录。此操作会运行 Blender，不调用在线模型。
+
+```bash
+./strata reproduce "$RUN" v0 "$WORK/reproduction-v0"
+cat "$WORK/reproduction-v0/package/comparison.json"
+```
+
+在 `package/` 中，`proof.png` 来自原场景复渲，`rebuilt.png` 来自源码重建。两者都与交付图比较。请结合图像判断像素差异是否影响作品。
+
+## 配置
+
+同一设置按 **命令行参数 → 项目配置 → 本机配置 → 程序默认值** 的顺序取值。两份 TOML 均可省略。TOML 相对路径从配置文件所在目录解析，命令行相对路径从当前工作目录解析。
+
+| 范围 | 文件或入口 | 可配置内容 |
+| --- | --- | --- |
+| 本机 | [machine.example.toml](configs/machine.example.toml) | Blender、Codex 路径，GPU 共享锁，默认模型与推理强度 |
+| 项目 | [project.example.toml](configs/project.example.toml) | 需求、底模、参考目录、尺寸、时间预算、模型与推理强度 |
+| 本次运行 | `./strata prepare --help` | 覆盖上述选项，或通过 `--machine` 指定另一份本机配置 |
+
+本机配置默认位于 `${XDG_CONFIG_HOME:-$HOME/.config}/strata/machine.toml`，项目配置位于 `$PROJECT/project.toml`。模型标识需要显式设置。推理强度默认为 `high`，作者每轮限时 1–60 分钟，每个审核角色限时 1–20 分钟，默认取上限。
+
+宿主可执行文件和共享锁只能通过本机配置或命令行指定。手动运行 [Blender 工具](src/strata/tools/README.md) 时，若修改过共享锁，请将环境变量 `STRATA_GPU_LOCK` 设为同一路径。
+
+## 仓库结构
+
+```text
+strata/
+├── strata                       # 命令行入口
+├── configs/                     # 本机和项目的 TOML 示例
+├── src/
+│   ├── cli.py                   # 建项与命令分发
+│   ├── run.py                   # 加载工作流依赖并启动调度
+│   └── strata/
+│       ├── core/                # init 写入项目的通用模板
+│       ├── dispatch/            # CLI 进程、事件记录和盲审材料打包
+│       ├── tools/               # Blender、几何检测和图像比较工具
+│       ├── settings.py          # 配置解析与参数校验
+│       ├── casefiles.py         # 工单输入和交付快照
+│       ├── briefs.py            # 作者与审核员的任务说明
+│       ├── pipeline.py          # 版本流程和命令实现
+│       ├── jobs.py              # 会话派发、计时与中断处理
+│       ├── isolation.py         # 隔离环境的构造与自检
+│       ├── sandbox.sh           # Linux 命名空间和文件挂载
+│       ├── inspection.py        # 几何检查、复渲与重建
+│       ├── reviews.py           # 独立审核与结果汇总
+│       └── report.schema.json   # 审核报告格式
+├── tests/                       # 自动化测试与 Blender 测试场景
+├── AGENTS.md                    # 仓库协作约定
+├── LICENSE
+└── README.md
+```
+
+## 常见问题
+
+**为什么能运行 `init`，却无法启动制作？**
+
+`init` 只创建项目。完整派发还会检查登录状态、Linux 权限、挂载能力和 CLI 安装布局。确认已运行 `codex login`，并检查安装包是否包含 `bin/codex` 和 `codex-path/rg`。可单独运行 `bash tests/run_tests.sh isolation` 验证隔离环境。
+
+**运行中断后，可以直接重试吗？**
+
+先运行 `./strata status "$RUN"`。如果调度器仍持锁或进程还活着，请等待。仅当确认外部故障终止了首次审核、相关进程已退出且仍在原时限内，才使用 `./strata review "$RUN" v0 --recover-interrupted` 尝试补审一次。请按实际版本替换 `v0`。
+
+**哪些文件适合分享？**
+
+请从 `snapshot/` 选择交付物，先检查素材许可、嵌入资源和文件元数据。凭据交给 Codex CLI 管理，切勿写入 TOML。工单包含本机路径、输入素材、提示词和原始 `*.events.jsonl`，请保留在本地。若模型没有回传标识，记录只能确认请求参数。为了复核历史记录，请保留原程序版本和运行路径。
 
 ## 开发与测试
 
-根目录的 `./strata` 是命令入口，Python 实现在 `src/`。Blender 脚本接口见 [工具说明](src/strata/tools/README.md)。下面的测试均不派发在线模型。
+下列测试均不调用在线模型。`all` 包含 Linux 隔离测试，真实 Blender 测试需单独运行。
 
 ```bash
-bash tests/run_tests.sh core          # 建项与覆盖保护
-bash tests/run_tests.sh tools         # 几何和图像测试
-bash tests/run_tests.sh dispatch      # 模拟事件与审包
-bash tests/run_tests.sh pipeline      # 模拟工作流和配置
-bash tests/run_tests.sh all           # 以上测试及真实 Linux 隔离测试，需安装 CLI
+bash tests/run_tests.sh core       # 建项与覆盖保护
+bash tests/run_tests.sh tools      # 几何和图像工具
+bash tests/run_tests.sh dispatch   # 模拟派发、事件校验与盲审打包
+bash tests/run_tests.sh pipeline   # 配置及模拟制作、审核和返修
+bash tests/run_tests.sh all        # 以上测试和真实隔离测试
 BLENDER_BIN=/opt/blender/blender bash tests/run_tests.sh tools --real
 ```
 
-## 许可
+提交改动前请运行相关测试。报告问题时，请提供复现步骤、依赖版本和脱敏后的错误信息。
 
-[MIT](LICENSE) · Strata Contributors
+## 许可证
+
+Strata 采用 [MIT 许可证](LICENSE)，版权归 Strata Contributors 所有。
