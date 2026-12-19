@@ -21,7 +21,8 @@ auth.json
 /ref/
 /studies/
 /output/
-/private/
+# Local notes, including a symlink to a separate notes directory
+/private
 /local/
 /knowledge/
 /docs/private/

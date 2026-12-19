@@ -35,6 +35,8 @@
 bash tests/run_tests.sh core
 ```
 
+如果已将 `strata` 链接到 PATH，可在任意目录运行 `strata root`。它会解析软链接，输出实际使用的源码根目录。与仓库中的 `./strata root` 对照，即可确认两种入口是否使用同一份代码。
+
 完整制作流程还需要以下环境。
 
 | 依赖 | 要求 |
@@ -231,6 +233,8 @@ strata/
 请从 `snapshot/` 选择交付物，先检查素材许可、嵌入资源和文件元数据。凭据交给 Codex CLI 管理，切勿写入 TOML。工单包含本机路径、输入素材、提示词和原始 `*.events.jsonl`，请保留在本地。若模型没有回传标识，记录只能确认请求参数。为了复核历史记录，请保留原程序版本和运行路径。
 
 ## 开发与测试
+
+本地研发笔记可放在仓库根目录的 `private/`，由 Git 忽略，需单独备份。项目、素材和工单仍放在仓库外。发布源码时先核对 `git ls-tree -r --name-only HEAD` 的文件清单，再用 `git archive --format=zip --prefix=strata/ -o ../strata.zip HEAD` 导出已检查的提交。忽略规则对已跟踪的文件无效。
 
 下列测试均不调用在线模型。`all` 包含 Linux 隔离测试，真实 Blender 测试需单独运行。
 

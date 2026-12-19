@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 group=${1:-core}
-root="$(cd "$(dirname "$0")/.." && pwd)"
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$root"
 export PYTHONPATH="$root/src"
 export PYTHONDONTWRITEBYTECODE=1 PYTHONWARNINGS=error::DeprecationWarning
@@ -18,6 +18,9 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 ln -s "$root/strata" "$tmp/strata"
 cd "$tmp"
+[[ $(./strata root) = "$root" ]]
+[[ $("$root/strata" root) = "$root" ]]
+if ./strata root extra 2>/dev/null; then exit 1; fi
 project='项目 A'
 ./strata init "$project"
 [[ $(find "$project" -mindepth 1 | wc -l) -eq 2 ]]

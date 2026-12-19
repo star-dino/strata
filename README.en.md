@@ -35,6 +35,8 @@ Clone the repository or extract the source archive, then open Bash in the reposi
 bash tests/run_tests.sh core
 ```
 
+If you linked `strata` into your PATH, run `strata root` from any directory. It resolves symlinks and prints the absolute path to the active source tree. Compare it with `./strata root` in the repository to check that both commands use the same code.
+
 The full workflow requires these dependencies.
 
 | Dependency | Requirements |
@@ -233,6 +235,8 @@ Choose deliverables from `snapshot/` and check asset licenses, embedded resource
 If the model service returns no model ID, the records can only confirm which model you requested. Keep the original program version and paths so you can verify past runs.
 
 ## Development and testing
+
+You can keep local development notes in `private/` at the repository root. Git ignores this directory, so back it up separately. Keep projects, assets, and runs outside the repository. To share the source, review the file list with `git ls-tree -r --name-only HEAD`, then export the reviewed commit with `git archive --format=zip --prefix=strata/ -o ../strata.zip HEAD`. Ignore rules do not apply to tracked files.
 
 These tests do not call online models. The `all` suite includes Linux isolation tests. Run the Blender integration tests separately.
 

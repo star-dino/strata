@@ -3,7 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Create a minimal project from explicit runtime templates."""
+"""Locate the active checkout, create projects and route workflow commands."""
 
 import argparse
 import os
@@ -15,16 +15,20 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     parser = argparse.ArgumentParser(prog="strata", description="Strata 项目工具")
-    commands = parser.add_subparsers(required=True)
+    commands = parser.add_subparsers(dest="cmd", required=True)
     actions = {"prepare": "冻结静帧输入", "draft": "派发初稿", "review": "独立审核指定版本",
                "repair": "新会话返修", "status": "复核派发与结论", "reproduce": "不派发模型，独立复渲和重建"}
     if sys.argv[1:2] and sys.argv[1] in actions:
         os.execvp("uv", ["uv", "run", "--no-project", "--script", str(ROOT / "src/run.py"), *sys.argv[1:]])
     for key, description in actions.items():
         commands.add_parser(key, help=description)
+    commands.add_parser("root", help="打印当前命令使用的 Strata 源码根目录")
     init = commands.add_parser("init", help="创建一个新的项目目录")
     init.add_argument("directory", type=Path, help="尚不存在的项目路径")
     args = parser.parse_args()
+    if args.cmd == "root":
+        print(ROOT)
+        return
     try:
         target = args.directory.expanduser().absolute()
         if target.resolve().is_relative_to(ROOT):
