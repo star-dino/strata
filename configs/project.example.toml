@@ -1,0 +1,18 @@
+# 复制到项目目录的 project.toml，素材路径相对于本文件。
+[project]
+brief = "brief.md"
+ref = "ref"
+base = "assets/base.glb"
+
+[render]
+width = 1440
+height = 1800
+
+[budget]
+author_minutes = 60
+review_minutes = 20
+
+# 可按项目覆盖本机模型和推理强度。
+# [model]
+# name = "your-model-id"
+# reasoning_effort = "high"

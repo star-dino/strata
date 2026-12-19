@@ -1,0 +1,131 @@
+"""真实私有挂载测试，不登录、不调用模型。"""
+import fcntl
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from strata import isolation
+
+
+class Namespaces(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="隔离 试验 ")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.work = self.root / "项目 α"
+        self.work.mkdir()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        (self.bin / "blender").touch(mode=0o755)
+        (self.root / "AGENTS.md").write_text("parent")
+        (self.root / "旧稿.events.jsonl").touch()
+        (self.work / "A.png").write_bytes(b"sample")
+        (self.work / "ref").mkdir()
+        (self.work / "ref/001.png").write_bytes(b"ref")
+
+    def inside(self, role, script):
+        cmd = isolation.command(self.work, role, self.bin, ["bash", "-ec", script], login=False)
+        return subprocess.run(cmd, cwd="/", capture_output=True, text=True, timeout=20, check=True)
+
+    def test_blind(self):
+        for role in ("visual", "compare"):
+            info = isolation.probe(self.work, role, self.bin, login=False)
+            self.assertEqual(info["observed"][-2:], ["./A.png", "./ref/001.png"])
+        res = self.inside("visual", """
+            test ! -e /root/.codex/auth.json
+            test ! -e /home
+            test ! -e ../AGENTS.md
+            test ! -e ../旧稿.events.jsonl
+            test ! -w A.png
+            test ! -e /mnt
+            test ! -e /opt/strata-blender
+            test ! -e /tmp/base_gpu.lock
+            test "$(cat A.png)" = sample
+            cat /proc/self/mountinfo
+            env
+        """)
+        self.assertNotIn(str(self.root), res.stdout)
+        self.assertNotIn("CODEX_THREAD_ID", res.stdout)
+
+    def test_configured_host_lock(self):
+        lock = self.root / "shared lock"
+        config = {"gpu_lock": str(lock), "codex": str(isolation.binary("codex"))}
+        isolation.probe(self.work, "author", self.bin, config, login=False)
+        self.assertEqual(lock.read_bytes(), b"")
+        lock.write_text("occupied")
+        with self.assertRaisesRegex(ValueError, "GPU"):
+            isolation.probe(self.work, "author", self.bin, config, login=False)
+        self.assertEqual(lock.read_text(), "occupied")
+
+    def test_author_lock(self):
+        (self.work / "AGENTS.md").write_text("local")
+        isolation.probe(self.work, "author", self.bin, login=False)
+        with isolation.LOCK.open("r") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.inside("engineering", """
+                test "$(cat AGENTS.md)" = local
+                test ! -w ref/001.png
+                test ! -e /root/.codex/AGENTS.md
+                test ! -e /root/.codex/sessions
+                if flock -n /tmp/base_gpu.lock true; then exit 2; fi
+                echo ok > proof
+            """)
+        self.assertEqual((self.work / "proof").read_text(), "ok\n")
+
+    def test_readonly_engineering(self):
+        home = self.root / "mock"
+        home.mkdir()
+        (home / "auth.json").write_text("{}")
+        (home / "AGENTS.md").write_text("hidden")
+        with patch.dict(os.environ, {"CODEX_HOME": str(home)}):
+            command = isolation.command(self.work, "engineering", self.bin, ["bash", "-ec", """
+                test ! -w A.png
+                test ! -w /work
+                test ! -e /root/.codex/AGENTS.md
+                test ! -w /root/.codex/auth.json
+                touch /tmp/proof
+            """])
+            subprocess.run(command, cwd="/", timeout=15, check=True, capture_output=True)
+
+    def test_parent_kill_releases_descendant_lock(self):
+        # 只终止本用例的临时父进程。内部会话脱离进程组，仍在同一 PID 空间。
+        cmd = isolation.command(self.work, "author", self.bin, ["bash", "-ec", """
+            setsid flock trial.lock bash -c 'touch ready; sleep 12' &
+            wait
+        """], login=False)
+        parent = [sys.executable, "-c",
+                  "import subprocess,sys; subprocess.run(sys.argv[1:], check=True)", *cmd]
+        with subprocess.Popen(parent, cwd="/", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as p:
+            try:
+                deadline = time.monotonic() + 6
+                while not (self.work / "ready").exists():
+                    self.assertLess(time.monotonic(), deadline)
+                    self.assertIsNone(p.poll())
+                    time.sleep(0.02)
+            finally:
+                p.kill()
+                p.wait(timeout=2)
+        with (self.work / "trial.lock").open() as f:
+            deadline = time.monotonic() + 3
+            while True:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.02)
+
+    def test_link_and_instructions(self):
+        (self.work / "A.png").unlink()
+        (self.work / "A.png").symlink_to(self.root / "AGENTS.md")
+        with self.assertRaises(ValueError):
+            isolation.fingerprint(self.work)
+        (self.work / "A.png").unlink()
+        (self.work / "AGENTS.md").touch()
+        with self.assertRaises(ValueError):
+            isolation.probe(self.work, "visual", self.bin, login=False)

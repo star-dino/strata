@@ -1,0 +1,25 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "inspected": {"type": "array", "items": {"type": "string"}},
+    "summary": {"type": "string"},
+    "evidence": {"type": "string", "enum": ["sufficient", "incomplete"]},
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "file": {"type": "string"},
+          "severity": {"type": "string", "enum": ["P0", "P1", "P2"]},
+          "detail": {"type": "string"}
+        },
+        "required": ["file", "severity", "detail"]
+      }
+    },
+    "keep": {"type": "array", "items": {"type": "string"}},
+    "gaps": {"type": "array", "items": {"type": "string"}}
+  },
+  "required": ["inspected", "summary", "evidence", "findings", "keep", "gaps"]
+}

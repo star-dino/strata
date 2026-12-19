@@ -1,0 +1,1 @@
+"""Strata still-image workflow."""

@@ -1,0 +1,171 @@
+"""匿名视觉审核包。只有重编码的静帧进入包，版本与来源放在包外。"""
+
+import hashlib
+import io
+import json
+import os
+import secrets
+import shutil
+import struct
+from pathlib import Path
+
+EPOCH = 946684800
+SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
+
+
+def _sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _plain(path, *, directory=False):
+    if path.resolve() != Path(os.path.abspath(path)) or path.is_symlink():
+        raise ValueError(f"拒绝经链接读取 {path}")
+    if directory:
+        if not path.is_dir():
+            raise ValueError(f"目录缺失 {path}")
+    elif not path.is_file() or path.stat().st_nlink != 1:
+        raise ValueError(f"需要独立的普通文件 {path}")
+
+
+def _references(root):
+    _plain(root, directory=True)
+    paths = []
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            raise ValueError(f"参考目录中有链接 {path}")
+        if any(part.startswith(".") for part in path.relative_to(root).parts):
+            continue
+        if path.suffix.lower() in SUFFIXES and not path.is_dir():
+            paths.append(path)
+    if not paths:
+        raise ValueError("参考目录中没有可供审核的图片")
+    return paths
+
+
+def _encode(source, target, *, work):
+    from PIL import Image
+
+    _plain(source)
+    data = source.read_bytes()
+    with Image.open(io.BytesIO(data), formats=("PNG",) if work else ("PNG", "JPEG", "WEBP")) as im:
+        if getattr(im, "n_frames", 1) != 1:
+            raise ValueError(f"只收单帧图 {source}")
+        if im.format == "PNG" and data[24] > 8:
+            raise ValueError(f"不能无损转为 8 位，请提供 8 位展示图 {source}")
+        if im.getexif().get(274, 1) != 1:
+            raise ValueError(f"请先按展示方向保存图片 {source}")
+        size = im.size
+        rgba = im.convert("RGBA").tobytes()
+    # 只从解码像素新建图片，隔绝 Blender 的 File、Date、Camera、EXIF 等字段。
+    with target.open("xb") as stream:
+        Image.frombytes("RGBA", size, rgba).save(stream, format="PNG", compress_level=3)
+    target.chmod(0o600)
+    os.utime(target, (EPOCH, EPOCH))
+    return {
+        "source": str(source.resolve()), "source_sha256": _sha(data),
+        "size": list(size), "rgba_sha256": _sha(rgba), "sha256": _sha(target.read_bytes()),
+    }
+
+
+def _check_image(path, record):
+    from PIL import Image
+
+    _plain(path)
+    data = path.read_bytes()
+    if _sha(data) != record["sha256"] or path.stat().st_mtime != EPOCH:
+        raise ValueError(f"文件或时间戳变动 {path}")
+    # Pillow 的 info 不会列出所有未知附加块。只允许必要的 PNG 块，禁止尾随数据。
+    offset = 8
+    while offset + 12 <= len(data):
+        length, kind = struct.unpack_from(">I4s", data, offset)
+        offset += 12 + length
+        if kind == b"IEND" and not length and offset == len(data):
+            break
+        if kind not in (b"IHDR", b"IDAT"):
+            raise ValueError(f"匿名图有额外数据 {path}")
+    else:
+        raise ValueError(f"匿名图不完整 {path}")
+    with Image.open(io.BytesIO(data), formats=("PNG",)) as im:
+        if (im.mode != "RGBA" or im.info or list(im.size) != record["size"]
+                or _sha(im.tobytes()) != record["rgba_sha256"]):
+            raise ValueError(f"解码像素或尺寸不符 {path}")
+
+
+def _seal(record):
+    return _sha(json.dumps(record, sort_keys=True, ensure_ascii=False).encode())
+
+
+def _check(package, labels, files):
+    _plain(package, directory=True)
+    if not isinstance(labels, dict) or set(labels) not in ({"A"}, {"A", "B"}):
+        raise ValueError("需要 A 或 A/B 标签")
+    if (not all(isinstance(v, str) and v.strip() for v in labels.values())
+            or len(set(labels.values())) != len(labels)):
+        raise ValueError("版本标签不唯一")
+    _plain(package / "ref", directory=True)
+    nrefs = len(files) - len(labels)
+    names = {f"{key}.png" for key in labels} | {f"ref/{n:03d}.png" for n in range(1, nrefs + 1)}
+    actual = {p.relative_to(package).as_posix() for p in package.rglob("*")}
+    if nrefs < 1 or set(files) != names or actual != names | {"ref"}:
+        raise ValueError("文件与匿名名单不一致")
+    for name in names:
+        _check_image(package / name, files[name])
+    if len({tuple(files[f"{k}.png"]["size"]) for k in labels}) != 1:
+        raise ValueError("比较的两幅作品必须同尺寸")
+
+
+def verify_pack(package: Path, mapping: Path) -> dict:
+    """在调度侧验包和私有映射。源文件的身份由调用方和其只读快照比对。"""
+    _plain(mapping)
+    try:
+        record = json.loads(mapping.read_bytes())
+        if set(record) != {"labels", "files", "sha256"}:
+            raise ValueError("映射记录不完整")
+        if record["sha256"] != _seal({k: record[k] for k in ("labels", "files")}):
+            raise ValueError("匿名映射摘要不匹配")
+        _check(package, record["labels"], record["files"])
+    except (TypeError, KeyError, AttributeError) as exc:
+        raise ValueError("无效的匿名映射") from exc
+    return record
+
+
+def pack(refs: Path, versions: dict[str, Path], package: Path, mapping: Path) -> dict:
+    """为单张展示图或前后两版建独占包。输出路径均须尚不存在。"""
+    if len(versions) not in (1, 2):
+        raise ValueError("需要一或两个版本")
+    if (mapping.resolve().is_relative_to(package.resolve())
+            or package.resolve().is_relative_to(mapping.resolve())
+            or any(p.resolve().is_relative_to(refs.resolve()) for p in (mapping, package))):
+        raise ValueError("参考、匿名目录、私有映射需要分开存放")
+    if mapping.exists() or mapping.is_symlink():
+        raise FileExistsError(f"私有映射已存在 {mapping}")
+    sources = _references(refs)
+    order = list(versions)
+    if len(order) == 2 and secrets.randbelow(2):
+        order.reverse()
+    labels = dict(zip("AB", order))
+    mapping.parent.mkdir(parents=True, exist_ok=True)
+    package.mkdir(mode=0o700, parents=True, exist_ok=False)
+    try:
+        (package / "ref").mkdir(mode=0o700)
+        files = {}
+        for key, version in labels.items():
+            name = f"{key}.png"
+            files[name] = _encode(versions[version], package / name, work=True)
+        for index, source in enumerate(sources, 1):
+            name = f"ref/{index:03d}.png"
+            files[name] = _encode(source, package / name, work=False)
+        for folder in (package / "ref", package):
+            os.utime(folder, (EPOCH, EPOCH))
+        _check(package, labels, files)
+        record = {"labels": labels, "files": files}
+        record["sha256"] = _seal(record)
+        with mapping.open("x", encoding="utf-8") as out:
+            mapping.chmod(0o600)
+            json.dump(record, out, ensure_ascii=False, indent=2)
+            out.write("\n")
+    except BaseException:
+        # 只撤销本次独占新建的输出。读取错误不应留下可派发的半个包。
+        shutil.rmtree(package)
+        raise
+    return record
