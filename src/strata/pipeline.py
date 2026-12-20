@@ -6,8 +6,10 @@ from pathlib import Path
 import time
 
 from . import briefs
+from . import checkpoint
 from . import dispatch
 from . import jobs
+from . import library
 from . import settings
 from .isolation import REPO
 from .casefiles import (VERSIONS, copy_files, load_case, manifest, prepare, read, require,
@@ -137,11 +139,19 @@ def reproduce(version, case, destination):
 def main():
     parser = argparse.ArgumentParser(prog="strata")
     commands = parser.add_subparsers(dest="cmd", required=True)
+    checkpoint.configure(commands.add_parser("checkpoint", help="阶段试渲与恢复"))
+    library.configure(commands.add_parser("library", help="本地作品资料库，不派发"))
     new = commands.add_parser("prepare", help="冻结单张静帧工单与素材，不派发")
+    new.add_argument("--from-scratch", action="store_true", help="仅凭参考图从零构建，不能同时配置底模")
     new.add_argument("project", type=Path)
     new.add_argument("run", type=Path)
     for name in ("brief", "ref", "base", "blender", "machine", "gpu-lock"):
         new.add_argument("--" + name, type=Path)
+    new.add_argument("--pinned-base", nargs=2, action="append", metavar=("LIB", "NAME"),
+                     help="用资料库中已登记的起点，若另给底模则要求摘要一致")
+    new.add_argument("--delivery", type=Path, help="仅给作者的附加交付说明")
+    new.add_argument("--engineering-ref", type=int, action="append", metavar="N",
+                     help="另给工程审一张参考图，按冻结编号从 1 开始，只能选一次")
     new.add_argument("--size", metavar="宽x高")
     new.add_argument("--codex", help="Codex CLI 的命令名或路径")
     new.add_argument("--model", help="账号可用的模型标识")
@@ -162,8 +172,21 @@ def main():
             command.add_argument("--from", dest="base_version", required=True, choices=VERSIONS[:-1])
             command.add_argument("--change", type=Path, help="明确的需求变更文本")
     args = parser.parse_args()
+    if args.cmd == "checkpoint":
+        return checkpoint.run(args)
+    if args.cmd == "library":
+        return library.run(args)
     if args.cmd == "prepare":
-        prepare(args.project, args.run, *settings.resolve(args))
+        pinned = None
+        if args.pinned_base:
+            require(not args.from_scratch, "--from-scratch 与 --pinned-base 冲突")
+            require(len(args.pinned_base) == 1, "只能指定一次 --pinned-base")
+            root, name = args.pinned_base[0]
+            pinned = library.locate(Path(root).expanduser().resolve(), name)
+        require(not args.engineering_ref or len(args.engineering_ref) == 1, "只能指定一次 --engineering-ref")
+        prepare(args.project, args.run, *settings.resolve(args, pinned=pinned),
+                delivery=args.delivery, pinned=pinned,
+                engineering_ref=args.engineering_ref[0] if args.engineering_ref else None)
         return
     run = args.run.resolve()
     case = load_case(run)

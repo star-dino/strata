@@ -38,7 +38,7 @@ def load(path, fields, *, optional=False):
     return values
 
 
-def resolve(args):
+def resolve(args, *, pinned=None):
     home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     machine = args.machine or home / "strata/machine.toml"
     values = {"effort": "high", "author_minutes": 60, "review_minutes": 20,
@@ -49,7 +49,14 @@ def resolve(args):
                 "codex", "blender", "brief", "base", "ref"):
         if getattr(args, key) is not None:
             values[key] = getattr(args, key)
-    for key in ("brief", "ref", "base", "model"):
+    if pinned:
+        values.setdefault("base", Path(pinned["path"]))
+    scratch = getattr(args, "from_scratch", False)
+    if scratch and "base" in values:
+        raise ValueError("--from-scratch 与底模配置冲突")
+    if not scratch and "base" not in values:
+        raise ValueError("请指定 --base 或 --from-scratch")
+    for key in ("brief", "ref", "model"):
         if not values.get(key):
             raise ValueError(f"缺少 --{key} 或对应的配置项")
     model = values["model"]
@@ -71,4 +78,4 @@ def resolve(args):
                "gpu_lock": str(Path(values["gpu_lock"]).absolute()),
                "author_seconds": values["author_minutes"] * 60,
                "review_seconds": values["review_minutes"] * 60}
-    return values["brief"], values["ref"], values["base"], size, tools["blender"], runtime
+    return values["brief"], values["ref"], values.get("base"), size, tools["blender"], runtime

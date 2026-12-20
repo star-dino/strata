@@ -10,7 +10,8 @@ from contextlib import contextmanager
 from PIL import Image
 
 from . import briefs
-from .isolation import ROOT, REPO
+from .dispatch.package import freeze_reference, verify_reference
+from .isolation import ROOT, REPO, separate_mounts
 from .tools.image import read_still
 
 TOOLS = ("blender.sh", "geometry.py", "image.py", "scene.py", "README.md")
@@ -82,7 +83,15 @@ def visual_text(path, model=None):
     return text
 
 
-def prepare(project, run, brief, refs, base, size, blender, runtime):
+def engineering_key(refs, index):
+    # 视觉包按冻结路径排序。四位数编号混排时不能把不同的图片标成同一个编号。
+    key = list(refs)[index - 1]
+    require(sorted(refs)[index - 1] == key, "工程与视觉参考图编号不一致，请精简参考目录")
+    return key
+
+
+def prepare(project, run, brief, refs, base, size, blender, runtime, *, delivery=None, pinned=None,
+            engineering_ref=None):
     project, run = project.resolve(), run.absolute()
     require(not run.resolve().is_relative_to(REPO) and not project.is_relative_to(REPO),
             "项目及证据请放在源码目录外")
@@ -93,6 +102,7 @@ def prepare(project, run, brief, refs, base, size, blender, runtime):
                 f"需要未改动的 init 模板 {name}")
     require(blender.is_file() and blender.name == "blender" and not blender.is_symlink(),
             "请指定 Linux Blender 解包目录中的 blender 可执行文件")
+    separate_mounts([blender.resolve().parent], [project, run, brief, refs, base, delivery])
     goal = visual_text(brief, runtime["model"])
     require(refs.is_dir() and not refs.is_symlink(), "缺少参考目录")
     pictures = []
@@ -112,33 +122,72 @@ def prepare(project, run, brief, refs, base, size, blender, runtime):
                 img.load()
             pictures.append(path)
     require(pictures, "参考目录内没有 PNG 或 JPEG")
-    require(base.is_file() and not base.is_symlink(), "请选择独立底模文件")
-    with base.open("rb") as f:
-        magic = f.read(23)
-    suffix = "fbx" if magic.startswith(b"Kaydara FBX Binary") else "glb"
-    require(suffix == "fbx" or magic.startswith(b"glTF"), "底模须为二进制 FBX 或 GLB")
+    if engineering_ref is not None:
+        require(type(engineering_ref) is int and 1 <= engineering_ref <= len(pictures),
+                f"工程审核参考图编号须在 1 至 {len(pictures)} 之间")
+    require(not pinned or base is not None, "缺少登记底模")
+    asset = None
+    if base is not None:
+        require(base.is_file() and not base.is_symlink(), "请选择独立底模文件")
+        with base.open("rb") as f:
+            magic = f.read(23)
+        if magic.startswith(b"Kaydara FBX Binary"):
+            asset = "assets/base.fbx"
+        elif magic.startswith(b"glTF"):
+            asset = "assets/base.glb"
+        elif base.suffix.lower() == ".blend":
+            if magic.startswith(bytes.fromhex("28b52ffd")):
+                try:
+                    from compression import zstd
+                except ImportError as exc:
+                    raise ValueError("读取压缩场景头需要 Python 3.14 或更高版本") from exc
+                with zstd.open(base, "rb") as stream:
+                    magic = stream.read(12)
+            require(magic.startswith(b"BLENDER"), "无效的 Blender 场景头")
+            asset = "assets/base.blend"
+        else:
+            raise ValueError("底模须为二进制 FBX、GLB 或独立 .blend")
+    templates = briefs.templates(scratch=asset is None)
+    if delivery is not None:
+        require(delivery.is_file() and not delivery.is_symlink(), "请提供独立的交付说明")
+        instructions = delivery.read_text().strip()
+        require(instructions, "附加交付说明不能为空")
+        templates["author"] += "\n" + instructions.replace("{", "{{").replace("}", "}}")
     with staging(run) as temp:
         inputs = temp / "input"
         copy_files(project, inputs, TEMPLATES)
         copy_files(ROOT / "tools", inputs / "tools", TOOLS)
         (inputs / "ref").mkdir()
-        (inputs / "assets").mkdir()
-        asset = f"assets/base.{suffix}"
-        shutil.copyfile(base, inputs / asset)
+        if asset:
+            (inputs / "assets").mkdir()
+            shutil.copyfile(base, inputs / asset)
         refs_map = {}
         for i, path in enumerate(pictures, 1):
             name = f"ref/{i:03d}{path.suffix.lower()}"
             shutil.copyfile(path, inputs / name)
             refs_map[name] = str(path.resolve())
+        files = manifest(inputs)
+        extra = {}
+        if engineering_ref is not None:
+            key = engineering_key(refs_map, engineering_ref)
+            target = f"ref/{engineering_ref:03d}.png"
+            record = freeze_reference(inputs / key, temp / "engineering-reference.png")
+            require(record["source_sha256"] == files[key], "工程审核参考图在冻结期间变动")
+            extra["engineering_reference"] = {"key": key, "file": target, **record}
+            templates["files"]["engineering"] += f", plus {target}"
+        if pinned:
+            require(files[asset] == pinned["sha256"], "底模副本与登记摘要不符")
         save(temp / "case.json", {
-            "runtime": runtime, "templates": briefs.templates(),
+            **extra,
+            **({"pinned_base": pinned} if pinned else {}),
+            "runtime": runtime, "templates": templates,
             "goal": goal, "size": list(map(int, size.split("x"))), "asset": asset,
-            "origin": str(base.resolve()), "references": refs_map,
+            "origin": str(base.resolve()) if asset else None, "references": refs_map,
             "blender": str(blender.resolve().parent), "blender_sha256": sha(blender),
-            "inputs": manifest(inputs),
+            "inputs": files,
         })
         (temp / "case.sha256").write_text(sha(temp / "case.json"))
-    print(f"已准备 {len(pictures)} 张参考和 {asset}，尚未派发。证据在 {run}")
+    print(f"已准备 {len(pictures)} 张参考，{asset or '从零建模'}，尚未派发。证据在 {run}")
 
 
 def load_case(run):
@@ -146,6 +195,15 @@ def load_case(run):
     case = read(run / "case.json")
     require("runtime" in case and "templates" in case, "工单格式不匹配，请使用建项时的版本复核")
     require(case["inputs"] == manifest(run / "input"), "冻结输入有变化")
+    if "pinned_base" in case:
+        require(case["inputs"][case["asset"]] == case["pinned_base"]["sha256"], "底模与登记记录不符")
+    if "engineering_reference" in case:
+        ref = case["engineering_reference"]
+        key = ref["key"]
+        require(key in case["references"] and re.fullmatch(r"ref/[0-9]{3,}\.(?:png|jpe?g)", key)
+                and ref["file"] == str(Path(key).with_suffix(".png"))
+                and case["inputs"][key] == ref["source_sha256"], "工程审核参考图与工单不符")
+        verify_reference(run / "engineering-reference.png", ref, source=run / "input" / key)
     return case
 
 

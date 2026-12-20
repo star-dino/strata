@@ -32,6 +32,23 @@ class Namespaces(unittest.TestCase):
         cmd = isolation.command(self.work, role, self.bin, ["bash", "-ec", script], login=False)
         return subprocess.run(cmd, cwd="/", capture_output=True, text=True, timeout=20, check=True)
 
+    def test_tool_mount_cannot_include_work_or_login(self):
+        for tool in (self.root, self.work, self.work / "bin"):
+            with self.assertRaisesRegex(ValueError, "工具挂载目录"):
+                isolation.command(self.work, "engineering", tool, ["true"], login=False)
+        alias = self.root / "tool-alias"
+        alias.symlink_to(self.root)
+        with self.assertRaisesRegex(ValueError, "工具挂载目录"):
+            isolation.command(self.work, "author", alias, ["true"], login=False)
+        with patch.object(isolation, "runtime", return_value=self.root):
+            with self.assertRaisesRegex(ValueError, "工具挂载目录"):
+                isolation.command(self.work, "visual", self.bin, ["true"], login=False)
+        with patch.dict(os.environ, {"CODEX_HOME": str(self.bin / "profile")}):
+            with self.assertRaisesRegex(ValueError, "工具挂载目录"):
+                isolation.command(self.work, "engineering", self.bin, ["true"], login=False)
+        # 视觉包不挂载 Blender。
+        isolation.command(self.work, "visual", self.root, ["true"], login=False)
+
     def test_blind(self):
         for role in ("visual", "compare"):
             info = isolation.probe(self.work, role, self.bin, login=False)

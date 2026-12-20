@@ -6,11 +6,11 @@
 
 你定义目标和交付要求，Strata 通过 Codex CLI 把制作与审核交给不同的会话。每一版都保留输入、交付物和检查记录。返修后，你可以对照前后两版，看到哪些问题解决了、哪些细节值得保留。
 
-**首个可用工作流是 Blender 角色静帧制作。** 你提供底模、参考图和画面需求，交付物包括一张静帧、可编辑的 Blender 场景和重建脚本。每个工单支持一版初稿和最多两轮返修。仓库不附带角色素材。
+**首个可用工作流是 Blender 角色静帧制作。** 你提供参考图和画面需求，可指定底模或从零建模，交付物包括一张静帧、可编辑的 Blender 场景和重建脚本。每个工单支持一版初稿和最多两轮返修。仓库不附带角色素材。
 
 当前版本处于实验阶段。命令行提示和审核报告使用中文。
 
-[静帧工作流](#静帧工作流) · [快速开始](#快速开始) · [查看结果](#查看结果) · [配置](#配置) · [扩展方向](#扩展方向) · [仓库结构](#仓库结构) · [常见问题](#常见问题) · [开发与测试](#开发与测试) · [MIT 许可](LICENSE)
+[静帧工作流](#静帧工作流) · [快速开始](#快速开始) · [查看结果](#查看结果) · [作品资料库](#作品资料库) · [配置](#配置) · [扩展方向](#扩展方向) · [仓库结构](#仓库结构) · [常见问题](#常见问题) · [开发与测试](#开发与测试) · [MIT 许可](LICENSE)
 
 ## 静帧工作流
 
@@ -49,6 +49,8 @@ bash tests/run_tests.sh core
 > [!WARNING]
 > 请在可信的专用环境中运行。Strata 用私有挂载控制各角色能看到的文件。在线 Codex 会话以 `danger-full-access` 运行，可以联网，也可以读取只读挂载的 `auth.json`。请只使用可信的代码、底模和获准提供给模型服务的素材。
 
+Blender 及其转发器、Codex 和 Python 都要使用独立、可信的安装目录。相应角色会看到整个挂载目录。请勿在其中存放项目、工单、参考图或其他私有文件。建单时检查 Blender 所在目录与项目输入的关系，实派前还会核对工作副本和登录文件与挂载目录是否重叠。检查无法识别工具目录中另存的资料。
+
 将下面的 Blender 路径改为本机的可执行文件路径。设备检查会列出 Cycles 可用设备。当前 GPU 挂载针对 WSL，使用 CUDA 前请先确认设备可见。
 
 ```bash
@@ -82,7 +84,7 @@ cat > "$PROJECT/brief.md" <<'BRIEF'
 BRIEF
 ```
 
-- **底模**支持独立的 GLB 或二进制 FBX。使用 FBX 时，同步修改 `project.toml` 中的 `base` 路径。
+- **底模**支持独立的 GLB、二进制 FBX 或可信、自包含的 Blender 场景（.blend，Zstandard 压缩时需 Python 3.14+）。先核对场景内嵌文字、脚本和资源的分发范围。使用 FBX 时，同步修改 `project.toml` 中的 `base` 路径。
 - **参考图**至少一张，可放多张 JPEG 或 8 位及以下的 PNG。请先将图片旋转到正确的显示方向。
 - **需求**只写画面目标。请勿写入作者身份、模型名、宿主路径或历史审核意见。
 - **尺寸**在示例配置中为 1440 × 1800 像素，可修改 `project.toml` 的 `[render]` 部分。
@@ -98,7 +100,9 @@ BRIEF
 ./strata status "$RUN"
 ```
 
-`prepare` 会保存本次输入和有效配置。修改项目设置后，使用新的工单目录（如 `$WORK/run-002`）再次运行 `prepare`。已有工单继续使用准备时的设置。
+`prepare` 会保存本次输入和有效配置。从零建模时，移除项目配置中的 base 项，在 prepare 命令追加 --from-scratch。制作和工程重建都不会收到底模。可用 --delivery 文件路径 冻结仅给作者的附加交付说明。附图由项目方另存、另审，不属于单图快照。修改项目设置后，使用新的工单目录（如 `$WORK/run-002`）再次运行 `prepare`。已有工单继续使用准备时的设置。
+
+若工程审需要核对指定画面，可在 `prepare` 时追加一次 `--engineering-ref 9`。数字是按路径排序并跳过隐藏项后从 1 开始的参考图编号。请在派发前核对 `case.json` 中对应的来源和授权。仅在重建和测差完成后把这一张图的匿名 PNG 副本加入工程审核包。重编码去掉元数据，画面中可见的文字仍会保留。报告标记证据充分时需列出该图，问题应指向受影响的交付文件。默认不附图，独立复现也不附图。
 
 ### 4. 制作并审核初稿
 
@@ -161,6 +165,59 @@ cat "$WORK/reproduction-v0/package/comparison.json"
 
 在 `package/` 中，`proof.png` 来自原场景复渲，`rebuilt.png` 来自源码重建。两者都与交付图比较。请结合图像判断像素差异是否影响作品。
 
+### 阶段快照
+
+已用 `--pinned-base` 建单时，试渲沿用工单里的底模副本。恢复目录含原始参考和工具，只供本地制作。工程审专用图、副本外的资料库和人评不会随阶段导出。继续同一工单时保留原工单目录，`--parent` 记录来源，不替你恢复源码。
+
+想比较几次试渲时，可以从已冻结的工单和工作目录的 `src/` 开始。每次指定一个新目录，放在工单、工作目录和源码仓库之外。
+
+```bash
+./strata checkpoint run "$RUN" "$WORK/edit" "$WORK/steps/01" \
+  --note "核对侧面鼻梁和远眼" --script src/build.py --output scene.blend
+./strata checkpoint restore "$WORK/steps/01" "$WORK/edit-02" --inputs-only
+# 修改 edit-02/src 后再运行
+./strata checkpoint run "$RUN" "$WORK/edit-02" "$WORK/steps/02" \
+  --parent "$WORK/steps/01" --note "保留侧面轮廓，调整眼眶" --output scene.blend
+```
+
+`run` 先冻结工单输入与源码（Python、JSON），再用空白工作副本在离线 Blender 中执行入口脚本。按脚本实际写出的文件重复传入 `--output`，可选 `scene.blend`、`neutral.blend`、`render.png`、`views/名称.png` 和 `metrics.json`。查看 `input.json` 中的目的、父阶段和改动文件，以及 `result.json` 中的产物摘要或失败原因。试渲失败也能从已冻结输入重试。
+
+完整恢复时省略 `--inputs-only`，会核验并复制输入与产物。恢复目标必须是新目录。快照按目录完整复制并留在本机。只有显式执行此命令才会记录试渲，正式交付和盲审流程不变。
+
+## 作品资料库
+
+把资料库放在源码仓库和工单之外。下面以同一工单中已审核的 `v0` 和 `v1` 为例。只有初稿时跳过第二条 `add`。请把示例人评换成实际原话，没有反馈就跳过 `note`。
+
+```bash
+LIB="$HOME/strata-work/library"
+./strata library add "$LIB" "晨光" "$RUN/v0"
+./strata library add "$LIB" "晨光" "$RUN/v1"
+./strata library note "$LIB" "晨光" v0 '我更喜欢初稿的眼睛。'
+
+# 下次打开终端，只需指定同一个资料库
+LIB="$HOME/strata-work/library"
+./strata library find "$LIB" "眼睛"
+./strata library find "$LIB" "晨光"
+```
+
+- `add` 核对工单、裁决、快照清单与原图的对应关系，只复制原图和 `decision.json`，保留原裁决路径。同一作品名下的同一版不会被覆盖。
+- `note` 每次追加一条人评。转述时加 `--paraphrase-from "访谈纪要第 3 行"` 注明出处。局部关键词 `--part "眼神"`、原评分 `--score "8/10"`、理由 `--reason "目光自然"` 和实际采用情况 `--adoption "只采用配色"` 均可单独选填。
+- `find` 按作品名或人评中的文字匹配，返回 JSON。打开 `image` 看原图，`decision` 指向裁决副本，`source` 指向原裁决。即使 `v1` 通过审核，偏好仍可记在 `v0`，此时 `v1` 的 `feedback` 仍为 `[]`。
+
+这三条命令都在本地运行，不调用模型。人评不写回工单，不改变审核结论，也不进入盲审。
+
+### 按名接续指定底模
+
+没有标准裁决的历史场景也可单独登记起点。名称应包含版本。先从已核准的选择记录取出 SHA-256，并将其赋给 EXPECTED。不要用待验文件自己算出的值代替选择记录。
+
+```bash
+./strata library pin "$LIB" "晨光初稿" "$PROJECT/assets/base.glb" --sha256 "$EXPECTED"
+./strata library locate "$LIB" "晨光初稿"
+./strata prepare "$PROJECT" "$WORK/run-002" --model your-model-id --pinned-base "$LIB" "晨光初稿"
+```
+
+登记只存路径和摘要，不复制资产，不参与审核、人评或 find。取回需要原件仍可访问。prepare 会核对原件和冻结后的副本。如果命令行或项目已有底模，生效的底模也必须和登记版逐字节一致。名称、登记路径和选择记录只供调度端查看。该功能依赖可信本地索引，无法防止有人同时改动索引和原件。已有工单复核仍使用自己的冻结副本。
+
 ## 配置
 
 同一设置按 **命令行参数 → 项目配置 → 本机配置 → 程序默认值** 的顺序取值。两份 TOML 均可省略。TOML 相对路径从配置文件所在目录解析，命令行相对路径从当前工作目录解析。
@@ -177,7 +234,7 @@ cat "$WORK/reproduction-v0/package/comparison.json"
 
 ## 扩展方向
 
-`./strata init` 只创建通用的项目模板。后续命令目前按 Blender 静帧设计，要求提供底模和参考图，并检查 `scene.blend`、`render.png` 和 `src/build.py`。下面列出的是可以探索的方向，切换任务类型还需要修改代码。
+`./strata init` 只创建通用的项目模板。后续命令目前按 Blender 静帧设计，要求提供参考图并明确是否使用底模，并检查 `scene.blend`、`render.png` 和 `src/build.py`。下面列出的是可以探索的方向，切换任务类型还需要修改代码。
 
 不同领域都可以把执行与审核分开，保存每版证据，并在独立环境中复现结果。接入新任务时，首先要明确交付物和验证方法。
 
@@ -203,6 +260,8 @@ strata/
 │       ├── tools/               # Blender、几何检测和图像比较工具
 │       ├── settings.py          # 配置解析与参数校验
 │       ├── casefiles.py         # 工单输入和交付快照
+│       ├── checkpoint.py        # 试渲、阶段快照与恢复
+│       ├── library.py           # 本地作品、人评与原图查找
 │       ├── briefs.py            # 作者与审核员的任务说明
 │       ├── pipeline.py          # 版本流程和命令实现
 │       ├── jobs.py              # 会话派发、计时与中断处理
@@ -242,7 +301,7 @@ strata/
 bash tests/run_tests.sh core       # 建项与覆盖保护
 bash tests/run_tests.sh tools      # 几何和图像工具
 bash tests/run_tests.sh dispatch   # 模拟派发、事件校验与盲审打包
-bash tests/run_tests.sh pipeline   # 配置及模拟制作、审核和返修
+bash tests/run_tests.sh pipeline   # 配置、模拟制作、审核、返修和作品资料库
 bash tests/run_tests.sh all        # 以上测试和真实隔离测试
 BLENDER_BIN=/opt/blender/blender bash tests/run_tests.sh tools --real
 ```

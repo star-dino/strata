@@ -4,6 +4,7 @@ from io import StringIO
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -12,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 
 from strata import briefs
 from strata import casefiles as cf
@@ -55,7 +57,8 @@ class Trial(unittest.TestCase):
         brief.write_text("画面目标")
         mesh = self.root / "base.glb"
         mesh.write_bytes(b"Kaydara FBX Binary  \x00\x1a\x00")
-        blender = self.root / "blender"
+        blender = self.root / "工具" / "blender"
+        blender.parent.mkdir()
         blender.touch(mode=0o755)
         self.run_dir = self.root / "证据"
         self.opts = (project, self.run_dir, brief, refs, mesh, "30x20", blender)
@@ -80,6 +83,8 @@ class Trial(unittest.TestCase):
         return {"marker": "STRATA_ISOLATED " + isolation.fingerprint(work)}
 
     def native(self, work, blender, args, log, *unused):
+        self.assertFalse((work / "ref").exists())
+        self.assertFalse((work / "engineering-reference.png").exists())
         log.write_text("模拟本机检查")
         if args[0] == "check":
             cf.save(work / "geometry.json", {"mode": "VIEWPORT", "objects": {"test": {}}})
@@ -108,6 +113,8 @@ class Trial(unittest.TestCase):
                 answer = "模拟交付"
             else:
                 data = report(role)
+                if role == "engineering":
+                    data["inspected"] += ["ref/" + f.name for f in (work / "ref").glob("*.png")]
                 if role == "visual" and version == "v0":
                     data["findings"].append(dict(file="A.png", severity="P1", detail="额发遮眼"))
                 if role == "compare" and self.mode == "both-sides":
@@ -128,6 +135,150 @@ class Trial(unittest.TestCase):
                 *isolation.NAMESPACE, "bash", str(cf.ROOT / "sandbox.sh"), str(work), role,
                 str(blender), "runtime", "python", "packages", "uv", "mock", *args]
 
+    def test_scratch_inspection(self):
+        self.run_dir = self.root / "scratch"
+        extra = self.root / "delivery.txt"
+        extra.write_text("Also save {eye}.")
+        cf.prepare(self.opts[0], self.run_dir, *self.opts[2:4], None, *self.opts[5:], delivery=extra)
+        extra.unlink()
+        self.case = cf.load_case(self.run_dir)
+        self.v0 = self.run_dir / "v0"
+        self.assertIsNone(self.case["asset"])
+        self.assertIsNone(self.case["origin"])
+        self.draft()
+        reviews.review(self.v0, self.case)
+        for folder in ("work/v0", "v0/engineering/package", "v0/engineering/checks/1/rebuild"):
+            self.assertFalse((self.run_dir / folder / "assets").exists())
+        self.assertIn("{eye}", (self.v0 / "author/1/prompt.txt").read_text())
+        for role in ("visual", "engineering"):
+            self.assertNotIn("{eye}", (self.v0 / role / "1/prompt.txt").read_text())
+        self.assertIn("from scratch", (self.v0 / "author/1/prompt.txt").read_text())
+        self.assertIn("without imported models", (self.v0 / "engineering/1/prompt.txt").read_text())
+        self.assertNotIn("scratch", (self.v0 / "visual/1/prompt.txt").read_text())
+
+    def test_engineering_reference_is_opt_in_and_review_only(self):
+        refs = self.opts[3]
+        metadata = PngInfo()
+        metadata.add_text("Author", "private")
+        for k in range(1, 9):
+            Image.new("RGBA", (5, 4), (k, 2, 3, 127)).save(refs / f"{k}.PNG", pnginfo=metadata)
+        self.assertNotIn("engineering_reference", self.case)
+        for index, base in ((8, None), (9, self.opts[4])):
+            run = self.root / f"选图{index}"
+            default = self.root / f"原样{index}"
+            args = (*self.opts[2:4], base, *self.opts[5:])
+            cf.prepare(self.opts[0], default, *args)
+            cf.prepare(self.opts[0], run, *args, engineering_ref=index)
+            case, old = cf.load_case(run), cf.load_case(default)
+            self.assertEqual(case["inputs"], old["inputs"])
+            self.assertEqual(briefs.create(case, [], "", "T"), briefs.create(old, [], "", "T"))
+            for role in ("visual", "compare"):
+                self.assertEqual(briefs.review(role, case, [], "T"), briefs.review(role, old, [], "T"))
+            version = run / "v0"
+            pipeline.author(run, case, "v0")
+            reviews.review(version, case)
+            reviews.verify_decision(version, case)
+            direct = run / "engineering-reference.png"
+            package = version / "engineering/package"
+            ref = case["engineering_reference"]
+            selected = package / ref["file"]
+            self.assertIn(ref["file"], (version / "engineering/1/prompt.txt").read_text())
+            self.assertEqual(ref["key"], "ref/008.png" if index == 8 else "ref/009.jpg")
+            self.assertEqual(list((package / "ref").iterdir()), [selected])
+            self.assertEqual(cf.sha(selected), cf.sha(version / "visual/package" / ref["file"]))
+            with Image.open(selected) as image:
+                self.assertEqual(image.info, {})
+                if index == 8:
+                    self.assertEqual(image.getpixel((0, 0)), (8, 2, 3, 127))
+            dest = self.root / f"复现{index}"
+            pipeline.reproduce(version, case, dest)
+            self.assertEqual(cf.manifest(package), {**cf.manifest(dest / "package"), ref["file"]: cf.sha(selected)})
+            files = inspection.verify_package(version, case)
+            data = report("engineering")
+            with self.assertRaisesRegex(ValueError, "指定参考图"):
+                reviews.validate_report("engineering", data, files)
+            reviews.validate_report("engineering", dict(data, gaps=["缺图"], evidence="incomplete"), files)
+            data["inspected"].append(ref["file"])
+            data["findings"].append(dict(file=ref["file"], severity="P1", detail="指向了参考图"))
+            with self.assertRaisesRegex(ValueError, "发现项"):
+                reviews.validate_report("engineering", data, files)
+            (package / "ref/extra.png").touch()
+            with self.assertRaisesRegex(ValueError, "输入变动"):
+                inspection.verify_package(version, case)
+            (package / "ref/extra.png").unlink()
+            still(selected)
+            receipt = version / "engineering/checks/1/completed.json"
+            changed = cf.read(receipt)
+            changed["package"][ref["file"]] = cf.sha(selected)
+            receipt.write_text(json.dumps(changed))
+            with self.assertRaises(ValueError):
+                inspection.verify_package(version, case)
+            direct.unlink()
+            direct.symlink_to(selected)
+            with self.assertRaises(ValueError):
+                cf.load_case(run)
+
+    def test_engineering_selection_errors(self):
+        run = self.root / "未建项"
+        for index in (0, -1, 2, True):
+            with self.assertRaisesRegex(ValueError, "编号"):
+                cf.prepare(self.opts[0], run, *self.opts[2:], engineering_ref=index)
+        with patch.object(sys, "argv", ["strata", "prepare", ".", str(run), "--engineering-ref", "1",
+                                        "--engineering-ref", "1"]), self.assertRaisesRegex(ValueError, "一次"):
+            pipeline.main()
+        self.assertFalse(run.exists())
+        cf.prepare(self.opts[0], run, *self.opts[2:], engineering_ref=1)
+        shutil.rmtree(self.opts[3])
+        case = cf.load_case(run)
+        pipeline.author(run, case, "v0")
+        folder = run / "v0/engineering"
+        folder.mkdir()
+        with patch.object(inspection, "metrics", side_effect=ValueError("模拟测差中断")):
+            with self.assertRaisesRegex(ValueError, "测差中断"):
+                inspection.build_package(run / "v0", case, time.time() + 20, threading.Event())
+        self.assertFalse((folder / "package").exists())
+        self.assertFalse((folder / "checks/1/completed.json").exists())
+
+    def test_engineering_ambiguous_index_and_different_pixels(self):
+        names = {f"ref/{i:03d}.png": i for i in range(1, 1001)}
+        self.assertEqual(cf.engineering_key(names, 9), "ref/009.png")
+        with self.assertRaisesRegex(ValueError, "编号不一致"):
+            cf.engineering_key(names, 101)
+        run = self.root / "错配"
+        Image.new("RGB", (30, 20), "red").save(self.opts[3] / "alpha.png")
+        cf.prepare(self.opts[0], run, *self.opts[2:], engineering_ref=2)
+        case = cf.load_case(run)
+        case["engineering_reference"].update(key="ref/001.png", file="ref/001.png",
+                                             source_sha256=case["inputs"]["ref/001.png"])
+        (run / "case.json").write_text(json.dumps(case))
+        (run / "case.sha256").write_text(cf.sha(run / "case.json"))
+        with self.assertRaisesRegex(ValueError, "像素"):
+            cf.load_case(run)
+
+    def test_blender_directory_must_be_independent(self):
+        wrapped = self.root / "blender"
+        wrapped.touch(mode=0o700)
+        run = self.root / "未发布"
+        with self.assertRaisesRegex(ValueError, "工具挂载目录"):
+            cf.prepare(self.opts[0], run, *self.opts[2:6], wrapped, self.opts[-1])
+        self.assertFalse(run.exists())
+        nested = self.opts[6].parent / "refs"
+        nested.mkdir()
+        still(nested / "a.png")
+        with self.assertRaisesRegex(ValueError, "工具挂载目录"):
+            cf.prepare(self.opts[0], run, self.opts[2], nested, *self.opts[4:])
+        self.assertFalse(run.exists())
+
+    def test_native_scene(self):
+        base = self.root / "project.blend"
+        run = self.root / "native"
+        base.write_bytes(b"bad")
+        with self.assertRaises(ValueError):
+            cf.prepare(self.opts[0], run, *self.opts[2:4], base, *self.opts[5:])
+        base.write_bytes(b"BLENDER-v405")
+        cf.prepare(self.opts[0], run, *self.opts[2:4], base, *self.opts[5:])
+        self.assertEqual(cf.load_case(run)["asset"], "assets/base.blend")
+
     def test_wrong_role_and_clock(self):
         job = self.root / "future"
         job.mkdir()
@@ -140,6 +291,78 @@ class Trial(unittest.TestCase):
 
     def draft(self):
         pipeline.author(self.run_dir, self.case, "v0")
+
+    def library(self, *args, ok=True):
+        result = subprocess.run([cf.REPO / "strata", "library", *args], cwd=self.root,
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode == 0, ok, result.stderr or result.stdout)
+        if ok and args[0] == "find":
+            return json.loads(result.stdout)
+
+    def test_library_reopens_without_run_and_keeps_choices_separate(self):
+        self.draft()
+        reviews.review(self.v0, self.case)
+        before = cf.manifest(self.run_dir)
+        lib, name = self.root / "资料 库", "晨光 半身像"
+        self.library("add", lib, name, self.v0)
+        self.assertEqual(set(cf.manifest(lib / name / "v0")), {"entry.json", "snapshot/render.png", "decision.json"})
+        self.assertEqual(self.library("find", lib, "晨光")[0]["feedback"], [])
+        text = "我更喜欢初稿的眼睛。"
+        self.library("note", lib, name, "v0", text)
+        self.assertEqual(cf.manifest(self.run_dir), before)
+
+        pipeline.author(self.run_dir, self.case, "v1")
+        reviews.review(self.v1, self.case)
+        for role in jobs.ROLES:
+            self.assertNotIn(text, (self.v1 / role / "1/prompt.txt").read_text())
+        self.assertEqual(len(self.launched), 7)
+        self.library("add", lib, name, self.v1)
+        moved = self.run_dir.rename(self.root / "已迁移")
+        first, second = self.library("find", lib, "半身像")
+        self.assertEqual((first["version"], first["state"], first["feedback"]), ("v0", "revise", [{"quote": text}]))
+        self.assertEqual((second["version"], second["state"], second["feedback"]), ("v1", "accepted", []))
+        self.assertEqual(self.library("find", lib, "眼睛"), [first])
+        for item in (first, second):
+            version = item["version"]
+            self.assertEqual(item["source"], str(self.run_dir / version / "decision.json"))
+            for key, file in (("image", "snapshot/render.png"), ("decision", "decision.json")):
+                self.assertEqual(cf.sha(Path(item[key])), cf.sha(moved / version / file))
+
+    def test_library_append_and_preserve_attribution(self):
+        self.draft()
+        reviews.review(self.v0, self.case)
+        lib, name = self.root / "资料库", "肖像"
+        self.library("add", lib, name, self.v0)
+        self.library("note", lib, name, "v0", "  ", ok=False)
+        self.library("note", lib, name, "v0", "更喜欢初稿", "--paraphrase-from", " ", ok=False)
+        self.library("note", lib, name, "v0", "更喜欢初稿", "--paraphrase-from", "访谈第 3 行", "--part", "发束")
+        self.library("note", lib, name, "v0", "  层次好。", "--score", "8/10", "--reason", "明暗清楚",
+                     "--adoption", "只采用配色")
+        self.library("add", lib, name, self.v0, ok=False)
+        self.assertEqual(self.library("find", lib, "发束")[0]["feedback"], [
+            {"paraphrase": "更喜欢初稿", "source": "访谈第 3 行", "part": "发束"},
+            {"quote": "  层次好。", "score": "8/10", "reason": "明暗清楚", "adoption": "只采用配色"}])
+        self.assertEqual(self.library("find", lib, "未命中"), [])
+
+    def test_library_rejects_unsafe_paths_and_changed_files(self):
+        self.draft()
+        reviews.review(self.v0, self.case)
+        lib = self.root / "资料库"
+        link = self.root / "链接"
+        link.symlink_to(cf.REPO)
+        before = cf.manifest(self.run_dir)
+        for target in (self.run_dir, self.v0 / "visual/package", link / "资料库"):
+            self.library("add", target, "肖像", self.v0, ok=False)
+        self.library("add", lib, "../肖像", self.v0, ok=False)
+        self.library("note", lib, "肖像", "v1", "未存入", ok=False)
+        self.assertFalse(lib.exists())
+        self.library("add", lib, "肖像", self.v0)
+        (lib / "肖像/v0/decision.json").write_text("{}")
+        self.library("find", lib, "肖像", ok=False)
+        self.assertEqual(cf.manifest(self.run_dir), before)
+        (self.v0 / "snapshot/render.png").write_bytes(b"changed")
+        self.library("add", lib, "其他作品", self.v0, ok=False)
+        self.assertFalse((lib / "其他作品").exists())
 
     def test_frozen_prompts_and_local_studies(self):
         with patch.object(briefs, "templates", side_effect=AssertionError("读取了新版模板")):

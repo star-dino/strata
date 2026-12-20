@@ -73,9 +73,12 @@ def validate_report(role, data, files):
     require(required <= seen <= set(files), f"{role} 的检查路径缺失或不属于本包 {required - seen} {seen - set(files)}")
     if role != "engineering":
         require(any(s.startswith("ref/") for s in seen), "视觉报告缺少参考图依据")
+    elif data["evidence"] == "sufficient":
+        require(all(path in seen for path in files if path.startswith("ref/")), "工程报告未检查指定参考图")
     for item in data["findings"]:
         require(isinstance(item, dict) and set(item) == {"file", "severity", "detail"} and
                 item["file"] in (seen if role == "engineering" else required) and
+                not item["file"].startswith("ref/") and
                 item["severity"] in ("P0", "P1", "P2") and _text(item["detail"]),
                 f"{role} 发现项缺少有效依据")
     return data

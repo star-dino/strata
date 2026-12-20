@@ -91,6 +91,26 @@ def _check_image(path, record):
             raise ValueError(f"解码像素或尺寸不符 {path}")
 
 
+def freeze_reference(source, target):
+    """为单独获准的工程参考冻结匿名副本。私有来源键由调度侧保存。"""
+    record = _encode(source, target, work=False)
+    del record["source"]
+    verify_reference(target, record)
+    return record
+
+
+def verify_reference(path, record, *, source=None):
+    _check_image(path, record)
+    if source is not None:
+        from PIL import Image
+
+        _plain(source)
+        with Image.open(source) as image:
+            if (list(image.size) != record["size"]
+                    or _sha(image.convert("RGBA").tobytes()) != record["rgba_sha256"]):
+                raise ValueError("工程审核参考图像素与冻结来源不一致")
+
+
 def _seal(record):
     return _sha(json.dumps(record, sort_keys=True, ensure_ascii=False).encode())
 

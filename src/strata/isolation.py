@@ -61,6 +61,15 @@ def lock_path(config=None):
     return Path(config["gpu_lock"]) if config else LOCK
 
 
+def separate_mounts(roots, paths):
+    """整个运行目录会挂进隔离空间。阻止目录重叠绕开工作副本的文件清单。"""
+    private = [Path(p).resolve() for p in paths if p is not None]
+    for root in roots:
+        tool = Path(root).resolve()
+        if any(p.is_relative_to(tool) or tool.is_relative_to(p) for p in private):
+            raise ValueError("工具挂载目录与项目、工单或登录文件重叠，请使用独立安装目录")
+
+
 def command(work, role, blender, args, config=None, *, login=True):
     if not sys.platform.startswith("linux") or os.geteuid() != 0:
         raise ValueError("需要 Linux root 和私有挂载命名空间")
@@ -78,13 +87,18 @@ def command(work, role, blender, args, config=None, *, login=True):
     packages = Path(PIL.__file__).parent.parent
     if not (packages / "PIL").is_dir() or not (packages / "numpy").is_dir():
         raise ValueError("请通过 strata 入口调用专用的 uv 脚本环境")
+    cli = runtime(config["codex"] if config else "codex")
+    roots = [cli, sys.base_prefix, packages, "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/lib64", "/usr/share"]
+    if role in ("author", "engineering"):
+        roots.append(blender)
+    separate_mounts(roots, [work, auth])
     return list(map(str, [
         "env", "-i", "PATH=/usr/bin:/usr/sbin", "LANG=C.UTF-8",
         f"STRATA_HOST_MNT={os.readlink('/proc/self/ns/mnt')}",
         f"STRATA_HOST_LOCK={lock}",
         "setpriv", "--pdeathsig", "KILL",
         *NAMESPACE, *([] if login else ["--net"]), "bash", ROOT / "sandbox.sh",
-        work, role, blender, runtime(config["codex"] if config else "codex"), sys.base_prefix, packages, binary("uv"),
+        work, role, blender, cli, sys.base_prefix, packages, binary("uv"),
         auth if login else "-", *args,
     ]))
 

@@ -78,6 +78,19 @@ review_minutes = 4
             with self.assertRaises(ValueError):
                 settings.resolve(self.args)
 
+    def test_scratch_conflict(self):
+        self.args.from_scratch = True
+        with self.assertRaisesRegex(ValueError, "冲突"):
+            settings.resolve(self.args)
+        self.config.write_text(self.config.read_text().replace('base = "base.glb"', ''))
+        self.assertIsNone(settings.resolve(self.args)[2])
+        self.args.from_scratch = False
+        with self.assertRaisesRegex(ValueError, "--base"):
+            settings.resolve(self.args)
+        self.args.from_scratch, self.args.base = True, self.root / "mesh"
+        with self.assertRaisesRegex(ValueError, "冲突"):
+            settings.resolve(self.args)
+
     def test_invalid_overrides(self):
         for key, value in (("author_minutes", 0), ("author_minutes", 61), ("review_minutes", 21),
                            ("effort", "unknown"), ("model", "invalid model")):
