@@ -58,6 +58,7 @@ bash tests/run_tests.sh core
 | Python | 3.11 或更高版本。uv 按脚本声明准备 Python、Pillow 和 NumPy，首次运行可能需要联网 |
 | [Blender](https://download.blender.org/release/Blender4.5/) | Linux 原生解压版，保留完整安装目录。工具测试使用 4.5.9 |
 | [Codex CLI](https://github.com/openai/codex) | 已登录的账号和可用的模型标识。隔离测试使用 0.179.0，需兼容的 Linux x64 运行时布局 |
+| LayerFS | 新工单的作者历史默认开启。需完整安装目录、FUSE 3 和 `ip`。如需关闭，在 `prepare` 时传 `--no-layerfs` |
 
 > [!WARNING]
 > 请在可信的专用环境中运行。Strata 用私有挂载控制各角色能看到的文件。在线 Codex 会话以 `danger-full-access` 运行，可以联网，也可以读取只读挂载的 `auth.json`。请只使用可信的代码、底模和获准提供给模型服务的素材。
@@ -348,16 +349,18 @@ NEXT="$WORK/run-light"
 
 重建和测差完成后，只有选中的匿名 PNG 副本会加入工程审核包。重编码去掉元数据，画面中可见的文字仍会保留。报告标记证据充分时，须在 `inspected` 中列齐指定路径（如 `ref/001.png` 和 `ref/002.png`），问题应指向受影响的交付文件。作者和盲审的输入不变，独立复现不附图。
 
-### LayerFS 作者历史（本机实验，默认关闭）
+### LayerFS 作者历史（新工单默认开启）
 
-仅在新工单的 `prepare` 命令中加入 `--layerfs /绝对路径/bin/layerfs` 即可启用。已在 Linux x86_64 上用 LayerFS 2.0.0、Codex CLI 0.179.0 测试。需要完整发行目录（含 `bundle/linux-x86_64/layerfs-daemon`）、可用的 FUSE 3、`ip` 和原有隔离权限。Strata 记录两个二进制的摘要。请保留对应版本供恢复使用。
+`prepare` 默认查找 PATH 中的 `layerfs`。本机配置 `[tools].layerfs` 可指定安装路径，命令行 `--layerfs /绝对路径/bin/layerfs` 优先。找不到程序时建单会报错，显式传入 `--no-layerfs` 可关闭本工单的历史记录。旧工单沿用原配置。直接调用其他脚本派发作者时，需单独接入记录和挂载流程。
+
+已在 Linux x86_64 上用 LayerFS 2.0.0、Codex CLI 0.179.0 测试。需要完整发行目录（含 `bundle/linux-x86_64/layerfs-daemon`）、可用的 FUSE 3、`ip` 和原有隔离权限。Strata 记录两个二进制的摘要。请保留对应版本供恢复使用。
 
 每次作者派发有独立的仓外目录和常驻挂载。作者在原生工作区创作，提示词不变。基座用前置钩子串行安排命令和补丁，收到官方完成事件后核对内容，向挂载传输有变化的文件。异步命令等实际完成才记账。命令失败留下的改动也记录，内容相同则复用提交号。其余工具在索引中关联最近完成的版本。它不记录同一命令内部的每次写入。请避免让脱离命令的后台任务继续写文件。
 
 历史包括工作区中的 Python、JSON、Markdown、TXT、Blend、PNG、JPG、JPEG 和 EXR 文件，跳过隐藏文件、缓存及顶层 `tools/`、`ref/`、`assets/`。冻结输入仍在 `$RUN/input`。每次派发的 `prompt.txt`、`request.json`、`run.events.jsonl` 和收据由 Strata 独立保留。历史索引把工具、事件行、版本与这些证据关联。原生交付、交接和盲审包沿用原清单。独立备份仍需保留。
 
 ```bash
-./strata prepare "$PROJECT" "$RUN" --blender "$BLENDER_BIN" --model "$MODEL" --layerfs "$LAYERFS"
+./strata prepare "$PROJECT" "$RUN" --blender "$BLENDER_BIN" --model "$MODEL"
 ./strata draft "$RUN"
 H="$RUN/v0/author/history-1"
 ./strata history list "$H"
@@ -396,7 +399,7 @@ H="$RUN/v0/author/history-1"
 
 | 范围 | 文件或入口 | 可配置内容 |
 | --- | --- | --- |
-| 本机 | [machine.example.toml](configs/machine.example.toml) | Blender、Codex 路径，GPU 共享锁，默认模型与推理强度 |
+| 本机 | [machine.example.toml](configs/machine.example.toml) | Blender、Codex、LayerFS 路径，GPU 共享锁，默认模型与推理强度 |
 | 项目 | [project.example.toml](configs/project.example.toml) | 需求、底模、参考目录、尺寸、时间预算、模型与推理强度 |
 | 本次运行 | `./strata prepare --help` | 覆盖上述选项，或通过 `--machine` 指定另一份本机配置 |
 
@@ -436,7 +439,7 @@ strata/
 │       ├── casefiles.py         # 工单输入和交付快照
 │       ├── capabilities.py      # 作者材料和使用记录
 │       ├── controller.py        # 独立的研发主控会话
-│       ├── layerfs.py           # 可选的作者历史
+│       ├── layerfs.py           # 作者历史与分支恢复
 │       ├── review_views.py      # 独立机位补渲和核验
 │       ├── library.py           # 本地作品、人评与原图查找
 │       ├── briefs.py            # 作者与审核员的任务说明

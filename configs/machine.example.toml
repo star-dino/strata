@@ -2,6 +2,7 @@
 [tools]
 blender = "/opt/blender/blender"
 codex = "codex"
+# layerfs = "/opt/layerfs/bin/layerfs"  # 默认从 PATH 查找
 
 [resources]
 gpu_lock = "/tmp/base_gpu.lock"

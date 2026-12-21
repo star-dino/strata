@@ -169,6 +169,7 @@ def dispatch_busy(run):
 
 def show(run, case):
     print(f"证据目录 {run}")
+    print("LayerFS 作者历史", "已开启" if "layerfs" in case["runtime"] else "已关闭")
     current = base.identity()
     print("当前基座", current)
     if case.get("base_sha256") != current:
@@ -262,7 +263,9 @@ def main():
                      help="另给工程审指定参考图，冻结编号从 1 开始，可重复指定不同编号")
     new.add_argument("--size", metavar="宽x高")
     new.add_argument("--codex", help="Codex CLI 的命令名或路径")
-    new.add_argument("--layerfs", type=Path, help="实验性作者历史，指定本机 LayerFS 的 bin/layerfs")
+    history = new.add_mutually_exclusive_group()
+    history.add_argument("--layerfs", type=Path, help="指定 LayerFS 可执行文件，默认使用本机配置或 PATH")
+    history.add_argument("--no-layerfs", action="store_true", help="本工单关闭默认启用的 LayerFS 作者历史")
     new.add_argument("--model", help="账号可用的模型标识")
     new.add_argument("--effort", choices=settings.EFFORTS)
     new.add_argument("--author-minutes", type=int)

@@ -1,6 +1,7 @@
 """用独立 CLI 进程检验无裁决底模的本地接续。"""
 import argparse
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -44,10 +45,25 @@ class Pins(unittest.TestCase):
     def pin(self, ok=True):
         return self.cli("library", "pin", self.lib, self.name, self.source, "--sha256", self.digest, ok=ok)
 
-    def prepare(self, *args, ok=True):
+    def prepare(self, *args, ok=True, history=False):
         return self.cli("prepare", self.project, self.run_dir, "--brief", self.brief, "--ref", self.refs,
                         "--blender", self.blender, "--codex", self.blender, "--size", "16x16",
-                        "--model", "test", "--pinned-base", self.lib, self.name, *args, ok=ok)
+                        "--model", "test", "--pinned-base", self.lib, self.name,
+                        *([] if history else ["--no-layerfs"]), *args, ok=ok)
+
+    def test_default_history_frozen_at_prepare(self):
+        self.pin()
+        binary = self.tmp / "bin/layerfs"
+        daemon = self.tmp / "bundle/linux-x86_64/layerfs-daemon"
+        for tool in (binary, daemon):
+            tool.parent.mkdir(parents=True)
+            tool.touch(mode=0o755)
+        with patch.dict(os.environ, {"PATH": f"{binary.parent}:{os.environ['PATH']}",
+                                     "XDG_CONFIG_HOME": str(self.tmp / "config")}):
+            self.prepare(history=True)
+        case = load_case(self.run_dir)
+        self.assertEqual(case["runtime"]["layerfs"]["binary"], str(binary))
+        self.assertIn("LayerFS 作者历史 已开启", self.cli("status", self.run_dir))
 
     def test_reopen_and_freeze(self):
         self.pin()
@@ -61,6 +77,8 @@ class Pins(unittest.TestCase):
         self.source.unlink()
         self.cli("library", "locate", self.lib, self.name, ok=False)
         case = load_case(self.run_dir)
+        self.assertNotIn("layerfs", case["runtime"])
+        self.assertIn("LayerFS 作者历史 已关闭", self.cli("status", self.run_dir))
         self.assertEqual(case["pinned_base"], found)
         self.assertEqual(case["inputs"]["assets/base.glb"], self.digest)
         self.assertNotIn(self.name, json.dumps(case["templates"], ensure_ascii=False))

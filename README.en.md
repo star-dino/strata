@@ -45,6 +45,7 @@ The full workflow requires these dependencies.
 | Python | 3.11 or later. uv provisions Python, Pillow, and NumPy from the script metadata. The first run may require internet access. |
 | [Blender](https://download.blender.org/release/Blender4.5/) | Extract the native Linux distribution and keep the installation directory intact. The Blender tools were tested with 4.5.9. |
 | [Codex CLI](https://github.com/openai/codex) | Sign in with an account that has access to your chosen model. The isolation tests used 0.179.0 and require a compatible Linux x64 runtime layout. |
+| LayerFS | New runs record author history by default. Install the Linux x64 CLI with its matching daemon, FUSE 3 and `ip`. Use `--layerfs /path/to/bin/layerfs`, set `[tools].layerfs` on the host, or put `layerfs` on PATH. Pass `--no-layerfs` to `prepare` to opt out for one run. |
 
 > [!WARNING]
 > Use a trusted, dedicated environment. Strata uses private mounts to control which files each role can see. Online Codex sessions run with `danger-full-access`, have network access, and can read the read-only mount of `auth.json`. Use trusted code and meshes, and only supply assets you have permission to share with the model service.
@@ -167,7 +168,7 @@ Strata resolves each setting in descending order of priority — **command-line 
 
 | Scope | Example or command | Settings |
 | --- | --- | --- |
-| Machine | [machine.example.toml](configs/machine.example.toml) | Blender and Codex paths, shared GPU lock, default model, and reasoning effort |
+| Machine | [machine.example.toml](configs/machine.example.toml) | Blender, Codex and LayerFS paths, shared GPU lock, default model, and reasoning effort |
 | Project | [project.example.toml](configs/project.example.toml) | Brief, base mesh, reference directory, dimensions, time limits, model, and reasoning effort |
 | Run | `./strata prepare --help` | Override the settings above or select a different machine configuration with `--machine` |
 
