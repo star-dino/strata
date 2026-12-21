@@ -1,0 +1,11 @@
+{
+  "hooks": {
+    "PreToolUse": [{
+      "matcher": "^(Bash|apply_patch)$",
+      "hooks": [{
+        "type": "command",
+        "command": "/opt/python/bin/python3 -IS /opt/layerfs_gate.py"
+      }]
+    }]
+  }
+}

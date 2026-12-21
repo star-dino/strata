@@ -70,7 +70,13 @@ def separate_mounts(roots, paths):
             raise ValueError("工具挂载目录与项目、工单或登录文件重叠，请使用独立安装目录")
 
 
-def command(work, role, blender, args, config=None, *, login=True):
+def shared_roots(cli):
+    """所有隔离角色均可见的安装目录。"""
+    return [cli, sys.base_prefix, Path(PIL.__file__).parent.parent,
+            "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/lib64", "/usr/share"]
+
+
+def command(work, role, blender, args, config=None, *, login=True, expected_marker=None, gate=None):
     if not sys.platform.startswith("linux") or os.geteuid() != 0:
         raise ValueError("需要 Linux root 和私有挂载命名空间")
     auth = Path(os.getenv("CODEX_HOME", Path.home() / ".codex")) / "auth.json"
@@ -88,14 +94,17 @@ def command(work, role, blender, args, config=None, *, login=True):
     if not (packages / "PIL").is_dir() or not (packages / "numpy").is_dir():
         raise ValueError("请通过 strata 入口调用专用的 uv 脚本环境")
     cli = runtime(config["codex"] if config else "codex")
-    roots = [cli, sys.base_prefix, packages, "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/lib64", "/usr/share"]
-    if role in ("author", "engineering"):
+    roots = shared_roots(cli)
+    if role in ("author", "engineering", "controller"):
         roots.append(blender)
     separate_mounts(roots, [work, auth])
+    if gate and role != "author":
+        raise ValueError("逐工具快照只支持独立作者")
     return list(map(str, [
         "env", "-i", "PATH=/usr/bin:/usr/sbin", "LANG=C.UTF-8",
+        *([f"STRATA_GATE={gate}"] if gate else []),
         f"STRATA_HOST_MNT={os.readlink('/proc/self/ns/mnt')}",
-        f"STRATA_HOST_LOCK={lock}",
+        f"STRATA_HOST_LOCK={lock}", f"STRATA_EXPECTED={expected_marker or ''}",
         "setpriv", "--pdeathsig", "KILL",
         *NAMESPACE, *([] if login else ["--net"]), "bash", ROOT / "sandbox.sh",
         work, role, blender, cli, sys.base_prefix, packages, binary("uv"),
@@ -121,7 +130,7 @@ def probe(work, role, blender, config=None, *, login=True):
     marker = "STRATA_ISOLATED " + expected
     if result.returncode or marker not in result.stderr.splitlines():
         raise ValueError(f"隔离自检失败 {result.returncode} {result.stderr} {result.stdout}")
-    if role in ("author", "engineering"):
+    if role in ("author", "engineering", "controller"):
         st = lock_path(config).stat()
         if f"{st.st_dev}:{st.st_ino}" not in result.stdout.splitlines():
             raise ValueError("未共享宿主 GPU 锁")

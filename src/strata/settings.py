@@ -78,4 +78,7 @@ def resolve(args, *, pinned=None):
                "gpu_lock": str(Path(values["gpu_lock"]).absolute()),
                "author_seconds": values["author_minutes"] * 60,
                "review_seconds": values["review_minutes"] * 60}
+    if getattr(args, "layerfs", None):
+        from .layerfs import release
+        runtime["layerfs"] = release(args.layerfs)
     return values["brief"], values["ref"], values.get("base"), size, tools["blender"], runtime

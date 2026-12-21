@@ -65,7 +65,7 @@ def active(evidence: Path) -> bool | None:
         status = _load(evidence / "status.json")
         if status["state"] in {"completed", "failed", "interrupted", "timeout"}:
             return False
-        if status.get("start_ticks") and type(status.get("pid")) is int:
+        if all(type(status.get(k)) is int and status[k] > 0 for k in ("pid", "start_ticks")):
             return _start_ticks(status["pid"]) == status["start_ticks"]
     except (OSError, ValueError, KeyError):
         pass
@@ -108,7 +108,7 @@ def _released(path):
         return False
 
 
-def _pump(proc, data, stdout, stderr, deadline, cancel, receipt):
+def _pump(proc, data, stdout, stderr, deadline, cancel, receipt, observer=None):
     # 三条流全走匿名管道。盲审子进程从 /proc/self/fd 看不到宿主证据路径。
     pending = memoryview(data)
     drain_until = None
@@ -145,6 +145,15 @@ def _pump(proc, data, stdout, stderr, deadline, cancel, receipt):
                         if chunk:
                             key.data.write(chunk)
                             key.data.flush()
+                            if key.data is stdout and observer is not None:
+                                try:
+                                    observer(chunk)
+                                except Exception as exc:
+                                    # Keep draining the official pipes, but never admit another write.
+                                    receipt["launch_error"] = f"作者历史记录失败 {exc}"
+                                    observer = None
+                                    _stop(proc)
+                                    drain_until = time.monotonic() + 3
                             continue
                     sel.unregister(key.fileobj)
                     key.fileobj.close()
@@ -152,7 +161,7 @@ def _pump(proc, data, stdout, stderr, deadline, cancel, receipt):
                     continue
 
 
-def _execute(request, work, data, env, deadline, cancel, lock_path):
+def _execute(request, work, data, env, deadline, cancel, lock_path, observer=None):
     receipt = {
         "pid": None, "start_ticks": None, "exit_code": None, "timed_out": False,
         "interrupted": False, "launch_error": "", "gpu_lock_released": None,
@@ -172,7 +181,7 @@ def _execute(request, work, data, env, deadline, cancel, lock_path):
                 )
                 receipt.update(pid=proc.pid, start_ticks=_start_ticks(proc.pid))
                 _save(work / "status.json", {**receipt, "state": "running", "ok": False})
-                _pump(proc, data, out, err, deadline, cancel, receipt)
+                _pump(proc, data, out, err, deadline, cancel, receipt, observer)
         except (OSError, ValueError) as exc:
             receipt["launch_error"] = str(exc)
         except KeyboardInterrupt:
@@ -272,7 +281,7 @@ def verify(evidence: Path) -> dict:
 
 
 def run(argv, *, cwd: Path, prompt: str, evidence: Path, timeout: float, model: str, effort: str, env=None,
-        cancel=None, lock_path=Path("/tmp/base_gpu.lock")) -> dict:
+        cancel=None, lock_path=Path("/tmp/base_gpu.lock"), observer=None) -> dict:
     """执行一次。独占建目录先于派发，已存在的尝试只能 verify，不能重复收费。"""
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("需要正数秒时限")
@@ -288,7 +297,7 @@ def run(argv, *, cwd: Path, prompt: str, evidence: Path, timeout: float, model: 
         _save(evidence / "status.json", {"state": "starting", "ok": False})
         _save(evidence / "request.json", request)
         (evidence / "prompt.txt").write_bytes(data)
-        receipt = _execute(request, evidence, data, env, started + timeout, stop, lock_path)
+        receipt = _execute(request, evidence, data, env, started + timeout, stop, lock_path, observer)
         receipt.update(finished_at=_now(), elapsed_seconds=round(time.monotonic() - started, 6))
         _save(evidence / "process.json", receipt)
         status = _assess(evidence, save_answer=True)

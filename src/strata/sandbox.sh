@@ -39,10 +39,24 @@ readonly_mount "$runtime" /opt/cli
 readonly_mount "$python" /opt/python
 readonly_mount "$packages" /opt/packages
 readonly_mount "$uv" /bin-local/uv
-# Use existing CLI sign-in only. No history, git config, memory, plugins or sessions.
+# A controller owns its own CLI state. Never mount the host's Codex home.
+if [[ $role == controller ]]; then
+    state="$(dirname "$workspace")/session"
+    [[ -d $state && ! -L $state && $(stat -c %u:%a "$state") == 0:700 ]] || exit 125
+    [[ ! -L $state/auth.json && ! -s $state/auth.json ]] || exit 125
+    mount --bind "$state" "$root/root/.codex"
+fi
+# Only the login is shared with the host.
 if [[ $login != - ]]; then readonly_mount "$login" /root/.codex/auth.json; fi
 env_extra=()
-if [[ $role != author ]]; then cp "$schema" "$root/opt/report.json"; fi
+if [[ -n ${STRATA_GATE:-} ]]; then
+    [[ $role == author && -d $STRATA_GATE && ! -L $STRATA_GATE ]] || exit 125
+    mkdir -p "$root"/{run/strata-gate,etc/codex}
+    mount --bind "$STRATA_GATE" "$root/run/strata-gate"
+    readonly_mount "$(dirname "$0")/layerfs-hooks.json" /etc/codex/hooks.json
+    readonly_mount "$(dirname "$0")/layerfs_gate.py" /opt/layerfs_gate.py
+fi
+if [[ $role != author && $role != controller ]]; then cp "$schema" "$root/opt/report.json"; fi
 case "$role" in
     visual|compare)
         # Do not expose host paths or timestamps, even in /proc/self/mountinfo.
@@ -50,12 +64,12 @@ case "$role" in
         find "$root/work" -exec touch -t 200001010000 {} +
         readonly_mount "$root/work" /work
         ;;
-    author|engineering)
+    author|engineering|controller)
         mount --bind "$workspace" "$root/work"
         if [[ $role == engineering && $login != - ]]; then
             mount -o remount,bind,ro,nosuid "$root/work"
         fi
-        for dir in tools assets ref; do
+        for dir in tools assets ref .agents; do
             [[ ! -d $workspace/$dir ]] || readonly_mount "$workspace/$dir" "/work/$dir"
         done
         readonly_mount "$blender" /opt/strata-blender
@@ -82,15 +96,25 @@ exec chroot "$root" /usr/bin/setpriv --bounding-set=-all --no-new-privs /usr/bin
         set -euo pipefail
         cd /work
         unset OLDPWD
-        for file in /AGENTS.md /root/AGENTS.md /home /mnt /root/.codex/{AGENTS.md,config.toml,sessions,history.jsonl,plugins,skills}; do
+        role=$1
+        shift
+        for file in /AGENTS.md /root/AGENTS.md /home /mnt /root/.codex/{AGENTS.md,config.toml,plugins}; do
             [[ ! -e $file ]] || exit 125
         done
+        if [[ $role != controller ]]; then
+            for file in /root/.codex/{sessions,history.jsonl,skills}; do
+                [[ ! -e $file ]] || exit 125
+            done
+        fi
         grep -Eq "^CapEff:[[:space:]]+0+$" /proc/self/status
         if [[ -z ${BLENDER_BIN:-} ]]; then
             [[ ! -w . && ! -e /work/AGENTS.md && ! -e /opt/strata-blender ]]
             grep -Eq "^[0-9]+ [0-9]+ [0-9:]+ /work /work .* - tmpfs " /proc/self/mountinfo || exit 125
         fi
         digest=$(find . -type f -print0 | sort -z | xargs -0 -r sha256sum -z | sha256sum | cut -d" " -f1)
+        expected=$1
+        shift
+        [[ -z $expected || "STRATA_ISOLATED $digest" = "$expected" ]] || { echo "Workspace changed after probe" >&2; exit 125; }
         echo "STRATA_ISOLATED $digest" >&2
         exec "$@"
-    ' strata "$@"
+    ' strata "$role" "${STRATA_EXPECTED:-}" "$@"

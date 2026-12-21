@@ -17,6 +17,7 @@ class Namespaces(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix="隔离 试验 ")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        self.enterContext(patch.object(isolation, "LOCK", self.root / "test.lock"))
         self.work = self.root / "项目 α"
         self.work.mkdir()
         self.bin = self.root / "bin"
@@ -78,6 +79,40 @@ class Namespaces(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "GPU"):
             isolation.probe(self.work, "author", self.bin, config, login=False)
         self.assertEqual(lock.read_text(), "occupied")
+
+    def test_launch_rechecks_in_sandbox_before_command(self):
+        marker = isolation.probe(self.work, "visual", self.bin, login=False)["marker"]
+        cmd = isolation.command(self.work, "visual", self.bin, ["echo", "STARTED"],
+                                login=False, expected_marker=marker)
+        self.assertEqual(subprocess.check_output(cmd, cwd="/", stderr=subprocess.PIPE), b"STARTED\n")
+        (self.work / "extra.md").touch()
+        result = subprocess.run(cmd, cwd="/", capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 125)
+        self.assertNotIn(b"STARTED", result.stdout)
+
+    def test_readonly_author_resources(self):
+        for key in ("tools/capabilities/one/README.md", ".agents/skills/two/SKILL.md"):
+            path = self.work / key
+            path.parent.mkdir(parents=True)
+            path.write_text("visible")
+        self.inside("author", """
+            for path in tools/capabilities/one/README.md .agents/skills/two/SKILL.md; do
+                test "$(cat "$path")" = visible
+                test ! -w "$path"
+            done
+            touch writable
+        """)
+
+    def test_changed_mount_stops_before_command(self):
+        note = self.work / "HANDOFF.md"
+        note.write_text("prior")
+        command = isolation.command(self.work, "author", self.bin, ["touch", "launched"],
+                                    login=False, expected_marker="STRATA_ISOLATED " + isolation.fingerprint(self.work))
+        note.unlink()
+        result = subprocess.run(command, cwd="/", capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 125)
+        self.assertIn("Workspace changed", result.stderr)
+        self.assertFalse((self.work / "launched").exists())
 
     def test_author_lock(self):
         (self.work / "AGENTS.md").write_text("local")

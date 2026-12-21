@@ -4,9 +4,11 @@ import hashlib
 import io
 import json
 import os
+import re
 import secrets
 import shutil
 import struct
+from collections.abc import Mapping
 from pathlib import Path
 
 EPOCH = 946684800
@@ -17,9 +19,13 @@ def _sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def _plain(path, *, directory=False):
+def _unlinked(path):
     if path.resolve() != Path(os.path.abspath(path)) or path.is_symlink():
         raise ValueError(f"拒绝经链接读取 {path}")
+
+
+def _plain(path, *, directory=False):
+    _unlinked(path)
     if directory:
         if not path.is_dir():
             raise ValueError(f"目录缺失 {path}")
@@ -115,44 +121,92 @@ def _seal(record):
     return _sha(json.dumps(record, sort_keys=True, ensure_ascii=False).encode())
 
 
-def _check(package, labels, files):
+def validate_views(names) -> tuple[str, ...]:
+    """保留登记顺序，一次性读取并校验独立授权的角度名单。"""
+    if isinstance(names, (str, bytes)):
+        raise ValueError("角度名单须为名称序列")
+    try:
+        names = tuple(names)
+    except TypeError as exc:
+        raise ValueError("角度名单须为名称序列") from exc
+    if any(not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", name)
+           for name in names):
+        raise ValueError("角度名须以小写字母开头，只能用小写字母、数字、短横线和下划线，最长 32 字符")
+    if len(set(names)) != len(names):
+        raise ValueError("角度名不能重复")
+    return names
+
+
+def _view_names(versions, views):
+    if views is None:
+        return ()
+    if not isinstance(views, Mapping) or set(views) != set(versions):
+        raise ValueError("附图与主图版本不一致")
+    if not all(isinstance(group, Mapping) for group in views.values()):
+        raise ValueError("每版附图须按角度名登记")
+    names = validate_views(next(iter(views.values())))
+    for version, group in views.items():
+        if group.keys() != set(names):
+            raise ValueError("各版附图角度必须一致")
+        # 先确认全部来源已存在，防止将刚生成的匿名图当成下一幅作品的输入。
+        for source in (versions[version], *group.values()):
+            if not isinstance(source, Path):
+                raise ValueError("作品须指定文件路径")
+            _plain(source)
+    return names
+
+
+def _check(package, labels, files, views):
     _plain(package, directory=True)
     if not isinstance(labels, dict) or set(labels) not in ({"A"}, {"A", "B"}):
         raise ValueError("需要 A 或 A/B 标签")
     if (not all(isinstance(v, str) and v.strip() for v in labels.values())
             or len(set(labels.values())) != len(labels)):
         raise ValueError("版本标签不唯一")
-    _plain(package / "ref", directory=True)
-    nrefs = len(files) - len(labels)
-    names = {f"{key}.png" for key in labels} | {f"ref/{n:03d}.png" for n in range(1, nrefs + 1)}
+    folders = {"ref", *labels} if views else {"ref"}
+    for folder in folders:
+        _plain(package / folder, directory=True)
+    groups = [[f"{key}.png" for key in labels]]
+    groups.extend([f"{key}/{view}.png" for key in labels] for view in views)
+    nrefs = len(files) - len(groups) * len(labels)
+    names = {name for group in groups for name in group}
+    names.update(f"ref/{n:03d}.png" for n in range(1, nrefs + 1))
     actual = {p.relative_to(package).as_posix() for p in package.rglob("*")}
-    if nrefs < 1 or set(files) != names or actual != names | {"ref"}:
+    if nrefs < 1 or set(files) != names or actual != names | folders:
         raise ValueError("文件与匿名名单不一致")
     for name in names:
         _check_image(package / name, files[name])
-    if len({tuple(files[f"{k}.png"]["size"]) for k in labels}) != 1:
-        raise ValueError("比较的两幅作品必须同尺寸")
+    for group in groups:
+        if len({tuple(files[name]["size"]) for name in group}) != 1:
+            raise ValueError(f"比较的两幅作品必须同尺寸 {group}")
 
 
-def verify_pack(package: Path, mapping: Path) -> dict:
+def verify_pack(package: Path, mapping: Path, *, views=()) -> dict:
     """在调度侧验包和私有映射。源文件的身份由调用方和其只读快照比对。"""
+    names = validate_views(views)
     _plain(mapping)
+    if mapping.resolve().is_relative_to(package.resolve()):
+        raise ValueError("私有映射须在匿名目录外")
     try:
         record = json.loads(mapping.read_bytes())
         if set(record) != {"labels", "files", "sha256"}:
             raise ValueError("映射记录不完整")
         if record["sha256"] != _seal({k: record[k] for k in ("labels", "files")}):
             raise ValueError("匿名映射摘要不匹配")
-        _check(package, record["labels"], record["files"])
+        _check(package, record["labels"], record["files"], names)
     except (TypeError, KeyError, AttributeError) as exc:
         raise ValueError("无效的匿名映射") from exc
     return record
 
 
-def pack(refs: Path, versions: dict[str, Path], package: Path, mapping: Path) -> dict:
-    """为单张展示图或前后两版建独占包。输出路径均须尚不存在。"""
+def pack(refs: Path, versions: dict[str, Path], package: Path, mapping: Path, *,
+         views: Mapping[str, Mapping[str, Path]] | None = None) -> dict:
+    """为一或两版展示图及同组角度附图建独占包。输出路径均须尚不存在。"""
     if len(versions) not in (1, 2):
         raise ValueError("需要一或两个版本")
+    names = _view_names(versions, views)
+    _unlinked(package.parent)
+    _unlinked(mapping.parent)
     if (mapping.resolve().is_relative_to(package.resolve())
             or package.resolve().is_relative_to(mapping.resolve())
             or any(p.resolve().is_relative_to(refs.resolve()) for p in (mapping, package))):
@@ -172,12 +226,18 @@ def pack(refs: Path, versions: dict[str, Path], package: Path, mapping: Path) ->
         for key, version in labels.items():
             name = f"{key}.png"
             files[name] = _encode(versions[version], package / name, work=True)
+            if names:
+                (package / key).mkdir(mode=0o700)
+                for view in names:
+                    name = f"{key}/{view}.png"
+                    files[name] = _encode(views[version][view], package / name, work=True)
+                os.utime(package / key, (EPOCH, EPOCH))
         for index, source in enumerate(sources, 1):
             name = f"ref/{index:03d}.png"
             files[name] = _encode(source, package / name, work=False)
         for folder in (package / "ref", package):
             os.utime(folder, (EPOCH, EPOCH))
-        _check(package, labels, files)
+        _check(package, labels, files, names)
         record = {"labels": labels, "files": files}
         record["sha256"] = _seal(record)
         with mapping.open("x", encoding="utf-8") as out:

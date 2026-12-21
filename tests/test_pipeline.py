@@ -1,4 +1,5 @@
 """本地全链路仿真。使用小图、模拟命令与隔离记录，不连接模型。"""
+from argparse import ArgumentParser
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
@@ -15,8 +16,11 @@ from unittest.mock import patch
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
+from strata import base
 from strata import briefs
+from strata import capabilities as caps
 from strata import casefiles as cf
+from strata import checkpoint
 from strata import dispatch
 from strata import inspection
 from strata import isolation
@@ -71,6 +75,7 @@ class Trial(unittest.TestCase):
         self.v0 = self.run_dir / "v0"
         self.v1 = self.run_dir / "v1"
         self.launched = []
+        self.received = {}
         self.mode = None
         self.enterContext(patch.object(isolation, "command", self.command))
         self.enterContext(patch.object(isolation, "probe", self.probe))
@@ -84,18 +89,25 @@ class Trial(unittest.TestCase):
 
     def native(self, work, blender, args, log, *unused):
         self.assertFalse((work / "ref").exists())
-        self.assertFalse((work / "engineering-reference.png").exists())
+        self.assertFalse(list(work.glob("engineering-reference*.png")))
         log.write_text("模拟本机检查")
-        if args[0] == "check":
+        if args == ["run", "src/views.py"]:
+            self.assertEqual(set(cf.manifest(work)), {"tools/blender.sh", "tools/scene.py",
+                                                        "scene.blend", "src/views.py"})
+            (work / "views").mkdir()
+            for name in ("front", "left45"):
+                still(work / "views" / (name + ".png"))
+        elif args[0] == "check":
             cf.save(work / "geometry.json", {"mode": "VIEWPORT", "objects": {"test": {}}})
         elif args[0] == "run":
             (work / "scene.blend").write_text("重建")
         else:
             still(work / args[-1])
 
-    def command(self, work, role, blender, args, config):
+    def command(self, work, role, blender, args, config, *, expected_marker=None):
         version = work.name if role == "author" else work.parent.parent.name
         marker = self.probe(work)["marker"]
+        self.assertEqual(marker, expected_marker)
         self.launched.append((role, version))
         key = f"{role}/{version}/{len(self.launched)}"
         events = [{"type": "thread.started", "thread_id": key}, {"type": "turn.started"}]
@@ -103,6 +115,10 @@ class Trial(unittest.TestCase):
             events.append({"type": "turn.failed", "error": {"message": "HTTP 503 Service unavailable"}})
         else:
             if role == "author":
+                note = work / "HANDOFF.md"
+                self.received[version] = note.read_text() if note.exists() else None
+                if self.mode == "handoff":
+                    note.write_text("私有交接 " + version)
                 (work / "src").mkdir(exist_ok=True)
                 (work / "src/build.py").write_text("test")
                 (work / "scene.blend").write_text("模拟场景")
@@ -110,9 +126,17 @@ class Trial(unittest.TestCase):
                     still(work / "render.png")
                 (work / "studies").mkdir(exist_ok=True)
                 (work / "studies/check.py").write_text("# local study")
+                if self.mode == "resource":
+                    for code in (1, 0):
+                        events.append(dict(type="item.completed", item=dict(type="command_execution",
+                            command="cat tools/capabilities/tips/README.md", exit_code=code)))
                 answer = "模拟交付"
             else:
                 data = report(role)
+                if role in ("visual", "compare"):
+                    data["inspected"] += [p for p in cf.manifest(work) if p.startswith(("A/", "B/"))]
+                    if "A/left45.png" in data["inspected"]:
+                        data["findings"].append(dict(file="A/left45.png", severity="P2", detail="转面细节"))
                 if role == "engineering":
                     data["inspected"] += ["ref/" + f.name for f in (work / "ref").glob("*.png")]
                 if role == "visual" and version == "v0":
@@ -134,6 +158,233 @@ class Trial(unittest.TestCase):
         return [sys.executable, "-c", f"import sys; print({marker!r}, file=sys.stderr);print({body!r});sys.exit({int(self.mode == 'transient')})",
                 *isolation.NAMESPACE, "bash", str(cf.ROOT / "sandbox.sh"), str(work), role,
                 str(blender), "runtime", "python", "packages", "uv", "mock", *args]
+
+    def test_capability_reference_overlap_and_retry(self):
+        source = self.root / "资料"
+        source.mkdir()
+        (source / "README.md").write_text("Local tip")
+        still(source / "tip.png")
+        for folder, altered in [(self.opts[3] / "bad", False), (self.root / "changed", True),
+                                (self.root / "normal", False)]:
+            digest = caps.pack(source, folder, "example", "guide", "经验", ["README.md", "tip.png"], [])
+            target = self.root / f"工单-{folder.name}"
+            opts = [self.opts[0], target, *self.opts[2:]]
+            if folder.parent == self.opts[3]:
+                with self.assertRaisesRegex(ValueError, "重叠"):
+                    cf.prepare(*opts, engineering_ref=1, packs=[(folder, digest)])
+                self.assertFalse(target.exists())
+                shutil.rmtree(folder)
+                continue
+            cf.prepare(*opts, packs=[(folder, digest)])
+            case = cf.load_case(target)
+            self.mode = "transient"
+            original = dispatch.run
+
+            def retry(*a, **kw):
+                result = original(*a, **kw)
+                if kw["evidence"].name == "1":
+                    self.mode = None
+                    work = target / "work/v0"
+                    (work / "studies").mkdir()
+                    (work / "studies/partial.md").touch()
+                    if altered:
+                        (work / "tools/capabilities/example/README.md").write_text("changed")
+                return result
+
+            with patch.object(dispatch, "run", retry):
+                if altered:
+                    with self.assertRaisesRegex(ValueError, "重试时作者材料"):
+                        pipeline.author(target, case, "v0")
+                    self.assertFalse((target / "v0/author/2").exists())
+                else:
+                    pipeline.author(target, case, "v0")
+                    trace = caps.report(target, "v0")
+                    self.assertEqual(trace["attempt"], "2")
+                    self.assertEqual(trace["prior_attempt"]["state"], "failed")
+                    self.assertEqual(trace["prior_attempt"]["resources"][0]["name"], "example")
+                    probe = target / "v0/author/probe-2.json"
+                    data = cf.read(probe)
+                    del data["retry_files"]["studies/partial.md"]
+                    probe.write_text(json.dumps(data))
+                    with self.assertRaisesRegex(ValueError, "挂载记录"):
+                        caps.report(target, "v0")
+
+    def test_unfinished_report_keeps_failure_and_checks_both_attempts(self):
+        self.mode = "transient"
+        with self.assertRaises(ValueError):
+            pipeline.author(self.run_dir, self.case, "v0")
+        job = self.v0 / "author"
+        saved = cf.manifest(self.run_dir)
+        self.assertEqual(len(self.launched), 2)
+        with self.assertRaises(ValueError):
+            caps.report(self.run_dir, "v0")
+        record = caps.report(self.run_dir, "v0", unfinished=True)
+        self.assertFalse(record["delivered"])
+        self.assertEqual(record["state"], "failed")
+        self.assertEqual(record["events_sha256"], cf.sha(job / "2/run.events.jsonl"))
+        self.assertEqual(record["attempt"], "2")
+        self.assertEqual(record["prior_attempt"]["state"], "failed")
+        with self.assertRaises(ValueError):
+            reviews.verify_snapshot(self.v0, self.case)
+        with self.assertRaises(ValueError):
+            caps.report(self.run_dir, "v0", unfinished=True, study_root="studies/draft")
+        self.assertEqual(saved, cf.manifest(self.run_dir))
+        self.assertEqual(len(self.launched), 2)
+        with pipeline.exclusive(self.run_dir), self.assertRaisesRegex(ValueError, "调度尚未结束"):
+            caps.report(self.run_dir, "v0", unfinished=True)
+        self.assertEqual(record, caps.report(self.run_dir, "v0", unfinished=True))
+        for name in ("task.json", "author/1/run.events.jsonl", "author/2/status.json",
+                     "author/2/run.events.jsonl", "author/probe-1.json"):
+            path = self.v0 / name
+            original = path.read_bytes()
+            if name == "task.json":
+                path.write_text(json.dumps(dict(cf.read(path), handoff="changed")))
+            elif name.endswith("status.json"):
+                path.write_text(json.dumps(dict(cf.read(path), state="running")))
+            elif name.endswith("probe-1.json"):
+                path.write_text(json.dumps({"marker": "changed"}))
+            else:
+                path.write_bytes(original + b"\n")
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                caps.report(self.run_dir, "v0", unfinished=True)
+            path.write_bytes(original)
+        (self.v0 / "visual").mkdir()
+        with self.assertRaisesRegex(ValueError, "无下游"):
+            caps.report(self.run_dir, "v0", unfinished=True)
+
+    def test_unfinished_report_rejects_success_even_without_snapshot(self):
+        self.mode = "no-still"
+        with self.assertRaises(FileNotFoundError):
+            pipeline.author(self.run_dir, self.case, "v0")
+        self.assertTrue(cf.read(self.v0 / "author/1/status.json")["ok"])
+        self.assertFalse((self.v0 / "snapshot.json").exists())
+        with self.assertRaisesRegex(ValueError, "终态"):
+            caps.report(self.run_dir, "v0", unfinished=True)
+
+    def test_multiview_review_and_repair(self):
+        script = self.root / "camera.py"
+        script.write_text("# approved views only")
+        opts = dict(review_camera=(script, cf.sha(script)), review_views=["front", "left45"])
+        run = self.root / "多机位"
+        cf.prepare(self.opts[0], run, *self.opts[2:], **opts)
+        case = cf.load_case(run)
+        script.unlink()
+        for label in ("v0", "v1"):
+            version = run / label
+            pipeline.author(run, case, label)
+            reviews.review(version, case)
+            self.assertFalse((run / "work" / label / "src/views.py").exists())
+            decision = reviews.verify_decision(version, case)
+            self.assertIn("inspection view left45.png", reviews.feedback(decision, False))
+            self.assertNotIn("left45", (version / "engineering/1/prompt.txt").read_text())
+            self.assertFalse((version / "engineering/package/views").exists())
+            for role in set(reviews.roles(version)) - {"engineering"}:
+                record = reviews.pictures(version, role, case)
+                for key, v in record["labels"].items():
+                    for name in case["review_views"]:
+                        relative = f"{key}/{name}.png"
+                        self.assertIn(relative, (version / role / "1/prompt.txt").read_text())
+                        self.assertEqual(record["files"][relative]["source"],
+                                         str(run / v / "inspection-views/views" / (name + ".png")))
+        with self.assertRaisesRegex(ValueError, "未检查指定附图"):
+            reviews.validate_report("visual", report("visual"), decision["packages"]["visual"])
+        (run / "v0/inspection-views/views/front.png").write_text("changed")
+        with self.assertRaises(ValueError):
+            reviews.verify_decision(run / "v1", case)
+        (run / "inspection-source/views.py").write_text("changed")
+        with self.assertRaisesRegex(ValueError, "机位"):
+            cf.load_case(run)
+
+    def test_review_capture_requires_approval(self):
+        script = self.root / "test.py"
+        script.write_text("read only")
+        good = (script, cf.sha(script))
+        target = self.root / "不应创建"
+        for camera, names in [(None, ["front"]), (good, None), (good, ["../secret"]),
+                              (good, ["front", "front"]), ((script, "0"*64), ["left"])]:
+            with self.subTest(names=names), self.assertRaises(ValueError):
+                cf.prepare(self.opts[0], target, *self.opts[2:], review_camera=camera, review_views=names)
+            self.assertFalse(target.exists())
+
+    def test_capability_catalog_compares_frozen_selection_with_bindings(self):
+        source = self.root / "来源"
+        source.mkdir()
+        (source / "README.md").write_text("Use for light studies.")
+        catalog = self.root / "可选"
+        project, _, *args = self.opts
+        trial = self.root / "已选"
+        for name, binding in [("note", []), ("other", [("ref/007.png", "a"*64)]),
+                              ("similar", [("assets/base.fbx", "b"*64)]), ("unused", [])]:
+            digest = caps.pack(source, catalog / name, name, "guide", "用途", ["README.md"], binding)
+            if name == "note":
+                cf.prepare(project, trial, *args, packs=[(catalog / name, digest)])
+
+        def listing(*options):
+            parser = ArgumentParser()
+            caps.configure(parser)
+            with redirect_stdout(StringIO()) as out:
+                caps.run(parser.parse_args(["list", str(catalog), *options]))
+            return {row["name"]: row for row in json.loads(out.getvalue())}
+
+        self.assertNotIn("selected", listing()["note"])
+        rows = listing("--for-run", str(trial))
+        self.assertEqual([k for k, v in rows.items() if v["selected"]], ["note"])
+        self.assertEqual(rows["unused"]["mismatches"], [])
+        self.assertEqual(rows["other"]["mismatches"], ["ref/007.png"])
+        self.assertEqual(rows["similar"]["mismatches"], ["assets/base.fbx"])
+        self.assertFalse(any(v["selected"] for v in listing("--for-run", str(self.run_dir)).values()))
+        (trial / "author-input/tools/capabilities/note/README.md").write_text("changed")
+        with self.assertRaisesRegex(ValueError, "能力包已变动"):
+            listing("--for-run", str(trial))
+
+    def test_capability_only_reaches_author(self):
+        source = self.root / "能力"
+        source.mkdir()
+        (source / "SKILL.md").write_text("Local skill")
+        (source / "README.md").write_text("Local tip")
+        packs = []
+        for name, kind, file in [("local", "skill", "SKILL.md"), ("tips", "guide", "README.md")]:
+            dest = self.root / name
+            digest = caps.pack(source, dest, name, kind, "选取理由", [file],
+                               [("assets/base.fbx", self.case["inputs"]["assets/base.fbx"])])
+            packs.append((str(dest), digest))
+        run = self.root / "有能力"
+        cf.prepare(self.opts[0], run, *self.opts[2:], packs=packs)
+        case = cf.load_case(run)
+        self.assertEqual(case["inputs"], self.case["inputs"])
+        self.assertNotIn("capabilities", self.case)
+        shutil.rmtree(self.root / "tips")
+        self.mode = "resource"
+        paths = {".agents/skills/local/SKILL.md", "tools/capabilities/tips/README.md"}
+        for label in ("v0", "v1"):
+            version = run / label
+            pipeline.author(run, case, label)
+            reviews.review(version, case)
+            reviews.verify_decision(version, case)
+            observed = caps.report(run, label)["resources"]
+            with self.assertRaisesRegex(ValueError, "未交卷"):
+                caps.report(run, label, unfinished=True)
+            self.assertEqual(observed[0]["command_mentions"], [])
+            self.assertEqual([x["exit_code"] for x in observed[1]["command_mentions"]], [1, 0])
+            self.assertTrue(paths <= set(cf.manifest(run / "work" / label)))
+            self.assertNotIn("选取理由", (version / "author/1/prompt.txt").read_text())
+            for folder in [version / "snapshot", version / "engineering/checks/1/rebuild",
+                           *(version / r / "package" for r in reviews.roles(version))]:
+                self.assertTrue(paths.isdisjoint(cf.manifest(folder)))
+            for role in reviews.roles(version):
+                self.assertNotIn("capabilities", (version / role / "1/prompt.txt").read_text())
+        with self.assertRaisesRegex(ValueError, "作者专属"):
+            pipeline.author(run, case, "v2", run / "author-input/tools/capabilities/tips/README.md")
+        (run / "author-input/.agents/skills/local/SKILL.md").write_text("changed")
+        with self.assertRaisesRegex(ValueError, "能力包已变动"):
+            cf.load_case(run)
+
+    def test_visual_text_preserves_universal_newlines(self):
+        brief = self.root / "双行"
+        brief.write_bytes(b"Line 1\r\nLine 2\rLine 3\r\n")
+        self.assertEqual(cf.visual_text(brief), "Line 1\nLine 2\nLine 3")
+        with self.assertRaisesRegex(ValueError, "作者专属"):
+            cf.visual_text(brief, exclude=[cf.sha(brief)])
 
     def test_scratch_inspection(self):
         self.run_dir = self.root / "scratch"
@@ -218,9 +469,70 @@ class Trial(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cf.load_case(run)
 
+    def test_multiple_engineering_references(self):
+        refs = self.opts[3]
+        for color in ("blue", "red"):
+            Image.new("RGB", (5, 4), color).save(refs / f"{color}.png")
+        run = self.root / "多参考"
+        argv = ["strata", "prepare", str(self.opts[0]), str(run), "--engineering-ref", "3", "--engineering-ref", "1"]
+        with patch.object(sys, "argv", argv), patch.object(pipeline.settings, "resolve", return_value=self.opts[2:]):
+            pipeline.main()
+        shutil.rmtree(refs)
+        case = cf.load_case(run)
+        selected = case["engineering_references"]
+        self.assertNotIn("engineering_reference", case)
+        self.assertEqual([r["key"] for r in selected], ["ref/003.jpg", "ref/001.png"])
+        paths = ["ref/003.png", "ref/001.png"]
+        self.assertEqual([r["file"] for r in selected], paths)
+        self.assertEqual(case["templates"]["files"]["engineering"],
+                         self.case["templates"]["files"]["engineering"] + ", plus " + ", ".join(paths))
+        for role in ("visual", "compare"):
+            self.assertEqual(briefs.review(role, case, [], "T"), briefs.review(role, self.case, [], "T"))
+        self.assertEqual(briefs.create(case, [], "", "T"), briefs.create(self.case, [], "", "T"))
+        version = run / "v0"
+        pipeline.author(run, case, "v0")
+        self.assertEqual(cf.manifest(run / "work/v0/ref"), cf.manifest(run / "input/ref"))
+        reviews.review(version, case)
+        files = reviews.verify_decision(version, case)["packages"]["engineering"]
+        visual = version / "visual/package"
+        self.assertEqual({p: h for p, h in files.items() if p.startswith("ref/")},
+                         {p: cf.sha(visual / p) for p in paths})
+        dest = self.root / "纯复现"
+        pipeline.reproduce(version, case, dest)
+        self.assertEqual(cf.manifest(dest / "package"), {p: h for p, h in files.items() if p not in paths})
+        for path in paths:
+            data = report("engineering")
+            data["inspected"].append(path)
+            with self.assertRaisesRegex(ValueError, "指定参考图"):
+                reviews.validate_report("engineering", data, files)
+        package = version / "engineering/package"
+        shutil.copy2(visual / "ref/002.png", package / "ref/002.png")
+        with self.assertRaisesRegex(ValueError, "输入变动"):
+            inspection.verify_package(version, case)
+        (package / "ref/002.png").unlink()
+        shutil.copy2(package / paths[0], package / paths[1])
+        with self.assertRaises(ValueError):
+            inspection.verify_package(version, case)
+        shutil.copy2(run / "engineering-reference-003.png", run / "engineering-reference-001.png")
+        with self.assertRaises(ValueError):
+            cf.load_case(run)
+
+    def test_multiple_engineering_reference_records(self):
+        run = self.root / "核对编号"
+        still(self.opts[3] / "a.png")
+        cf.prepare(self.opts[0], run, *self.opts[2:], engineering_ref=[1, 2])
+        case = cf.load_case(run)
+        first, second = case["engineering_references"]
+        for records in ([first, first], [second], [first, dict(second, key=first["key"])]):
+            case["engineering_references"] = records
+            (run / "case.json").write_text(json.dumps(case))
+            (run / "case.sha256").write_text(cf.sha(run / "case.json"))
+            with self.subTest(records=records), self.assertRaises(ValueError):
+                cf.load_case(run)
+
     def test_engineering_selection_errors(self):
         run = self.root / "未建项"
-        for index in (0, -1, 2, True):
+        for index in (0, -1, 2, True, 1.0, "1", [1, 1], [1, 2], [1, False], [1, "2"]):
             with self.assertRaisesRegex(ValueError, "编号"):
                 cf.prepare(self.opts[0], run, *self.opts[2:], engineering_ref=index)
         with patch.object(sys, "argv", ["strata", "prepare", ".", str(run), "--engineering-ref", "1",
@@ -288,6 +600,21 @@ class Trial(unittest.TestCase):
         self.draft()
         with self.assertRaisesRegex(ValueError, "角色"):
             jobs.check_attempt(self.v0 / "author", self.v0 / "author/1", "visual", self.case)
+
+    def test_dispatch_mount_marker_formats(self):
+        self.draft()
+        job = self.v0 / "author"
+        request = job / "1/request.json"
+        record = cf.read(request)
+        marker = cf.read(job / "probe-1.json")["marker"]
+        for value in (marker, marker.split()[1], "wrong"):
+            args = ["STRATA_EXPECTED=" + value, *record["argv"]]
+            request.write_text(json.dumps({**record, "argv": args}))
+            if value == "wrong":
+                with self.assertRaisesRegex(ValueError, "预期挂载"):
+                    jobs._verify_request(job, job / "1", "author", self.case, record["started_at"])
+            else:
+                jobs._verify_request(job, job / "1", "author", self.case, record["started_at"])
 
     def draft(self):
         pipeline.author(self.run_dir, self.case, "v0")
@@ -376,6 +703,236 @@ class Trial(unittest.TestCase):
         self.assertEqual((request["model"], request["effort"]), ("test-model", "medium"))
         self.assertEqual(cf.read(self.v0 / "visual/clock.json")["limit"], 1200)
 
+    def source_stage(self, *, trial=False):
+        work = self.root / "修改稿"
+        (work / "src").mkdir(parents=True, exist_ok=True)
+        (work / "src/build.py").write_text("before editing")
+        (work / "HANDOFF.md").write_text("初稿只给作者")
+        (work / "run.events.jsonl").write_text("not part of the checkpoint")
+        stage = self.root / ("试渲" if trial else "源码")
+        parser = ArgumentParser()
+        checkpoint.configure(parser)
+        args = ["run" if trial else "save", str(self.run_dir), str(work), str(stage), "--note", "不作为裁决"]
+
+        def sample(cwd, blender, argv, log, *_):
+            self.assertEqual(argv, ["run", "src/build.py"])
+            self.assertEqual(cf.manifest(cwd), {**self.case["inputs"], "src/build.py": cf.sha(work / "src/build.py")})
+            (cwd / "scene.blend").write_text("试稿场景")
+            log.write_text("试渲")
+        with patch.object(inspection, "local", sample):
+            checkpoint.run(parser.parse_args(args + (["--output", "scene.blend"] if trial else [])))
+        return stage
+
+    def preview(self, *argv):
+        before = cf.manifest(self.run_dir)
+        with patch.object(sys, "argv", ["strata", *map(str, argv), "--dry-run"]), redirect_stdout(StringIO()) as output:
+            pipeline.main()
+        self.assertEqual(cf.manifest(self.run_dir), before)
+        return json.loads(output.getvalue())
+
+    def test_checkpoint_to_draft_and_repair_isolation(self):
+        stage = self.source_stage(trial=True)
+        self.mode = "handoff"
+        plan = self.preview("draft", self.run_dir, "--checkpoint", stage)
+        self.assertEqual(self.launched, [])
+        self.assertFalse(self.v0.exists())
+        self.assertNotIn("scene.blend", plan["author_files"])
+        self.assertEqual(plan["checkpoint"], cf.sha(stage / "input.json"))
+        self.assertEqual(plan["author_files"]["src/build.py"], cf.sha(stage / "input/src/build.py"))
+        pipeline.author(self.run_dir, self.case, "v0", stage=stage)
+        self.assertEqual(self.received["v0"], "初稿只给作者")
+        self.assertEqual(plan["author_marker"], cf.read(self.v0 / "author/probe-1.json")["marker"])
+        self.assertEqual(plan["checkpoint"], cf.read(self.v0 / "snapshot.json")["checkpoint"])
+        self.assertEqual((self.v0 / "seed/src/build.py").read_text(), "before editing")
+        self.assertEqual((self.v0 / "snapshot/src/build.py").read_text(), "test")
+        self.assertEqual(set(cf.manifest(self.v0 / "seed")), {"src/build.py", "HANDOFF.md", "input.json"})
+        with self.assertRaisesRegex(ValueError, "版本已分配"):
+            pipeline.author(self.run_dir, self.case, "v0", stage=self.source_stage())
+        stage.rename(self.root / "外部已迁移")
+        self.draft()
+        self.assertEqual(len(self.launched), 1)
+        reviews.review(self.v0, self.case)
+        for path in ("seed/HANDOFF.md", "handoff/HANDOFF.md"):
+            with self.assertRaisesRegex(ValueError, "作者专属"):
+                self.preview("repair", self.run_dir, "--from", "v0", "--change", self.v0 / path)
+        repair = self.preview("repair", self.run_dir, "--from", "v0")
+        self.assertEqual(repair["from"], "v0")
+        self.assertIsNone(repair["checkpoint"])
+        self.assertEqual(repair["author_files"]["HANDOFF.md"], cf.sha(self.v0 / "handoff/HANDOFF.md"))
+        pipeline.author(self.run_dir, self.case, "v1")
+        self.assertEqual(repair["author_marker"], cf.read(self.v1 / "author/probe-1.json")["marker"])
+        self.assertEqual(self.received["v1"], "私有交接 v0")
+        reviews.review(self.v1, self.case)
+        for version in (self.v0, self.v1):
+            for role in reviews.roles(version):
+                self.assertFalse(any("seed" in k or "HANDOFF" in k for k in cf.manifest(version / role / "package")))
+                text = (version / role / "1/prompt.txt").read_text()
+                self.assertNotIn("draft source", text)
+                self.assertNotIn("初稿只给作者", text)
+        (self.v0 / "seed/src/build.py").write_text("different")
+        with self.assertRaisesRegex(ValueError, "初稿源码"):
+            reviews.verify_decision(self.v1, self.case)
+
+    def test_preview_shows_only_the_visual_goal_including_changes(self):
+        self.mode = "handoff"
+        self.assertEqual(self.preview("draft", self.run_dir)["review_goal"], "30x20 px. 画面目标")
+        self.draft()
+        reviews.review(self.v0, self.case)
+        change = self.root / "变更.md"
+        plans = []
+        for goal in ("背景浅灰", "背景深灰"):
+            change.write_text(goal)
+            plan = self.preview("repair", self.run_dir, "--from", "v0", "--change", change)
+            self.assertEqual(plan["review_goal"], "30x20 px. 画面目标\n" + goal)
+            self.assertNotIn("额发遮眼", str(plan))
+            self.assertNotIn("私有交接", str(plan))
+            plans.append(plan)
+        self.assertEqual(plans[0]["author_marker"], plans[1]["author_marker"])
+        self.assertFalse(self.v1.exists())
+        pipeline.author(self.run_dir, self.case, "v1", change)
+        reviews.review(self.v1, self.case)
+        for role in reviews.roles(self.v1):
+            text = (self.v1 / role / "1/prompt.txt").read_text()
+            self.assertIn(plans[1]["review_goal"], text)
+            self.assertNotIn("背景浅灰", text)
+
+    def test_wrong_checkpoint_rejected_before_version_or_clock(self):
+        stage = self.source_stage()
+        other = self.root / "不同工单"
+        cf.prepare(self.opts[0], other, *self.opts[2:5], "60x40", *self.opts[6:])
+        with self.assertRaisesRegex(ValueError, "其他工单"):
+            pipeline.author(other, cf.load_case(other), "v0", stage=stage)
+        self.assertFalse((other / "v0").exists())
+        (stage / "input/HANDOFF.md").unlink()
+        for preview in (True, False):
+            with self.assertRaisesRegex(ValueError, "阶段输入"):
+                pipeline.author(self.run_dir, self.case, "v0", stage=stage, dry_run=preview)
+        self.assertFalse(self.v0.exists())
+        self.assertEqual(self.launched, [])
+
+    def test_preview_rejects_double_start_and_dispatch_lock(self):
+        stage = self.source_stage()
+        with self.assertRaisesRegex(ValueError, "不能重复"):
+            self.preview("draft", self.run_dir, "--checkpoint", stage, "--checkpoint", stage)
+        with pipeline.exclusive(self.run_dir), self.assertRaisesRegex(ValueError, "预览"):
+            self.preview("draft", self.run_dir, "--checkpoint", stage)
+        self.assertFalse(self.v0.exists())
+        self.assertEqual(self.launched, [])
+
+    def test_checkpoint_cannot_change_during_dispatch(self):
+        stage = self.source_stage()
+        launch = jobs.launch
+
+        def change_seed(*args, **kwargs):
+            result = launch(*args, **kwargs)
+            (self.v0 / "seed/HANDOFF.md").unlink()
+            return result
+
+        with patch.object(jobs, "launch", change_seed), self.assertRaisesRegex(ValueError, "初稿源码"):
+            pipeline.author(self.run_dir, self.case, "v0", stage=stage)
+        self.assertFalse((self.v0 / "snapshot").exists())
+        self.assertFalse((self.v0 / "snapshot.json").exists())
+        self.assertEqual(self.launched, [("author", "v0")])
+
+    def test_draft_rejects_unlisted_checkpoint_material(self):
+        stage = self.source_stage()
+        extra = stage / "input/notes.md"
+        extra.write_text("not a handoff")
+        record = cf.read(stage / "input.json")
+        record["files"]["notes.md"] = cf.sha(extra)
+        (stage / "input.json").write_text(json.dumps(record))
+        digest = cf.sha(stage / "input.json")
+        (stage / "input.sha256").write_text(digest)
+        (stage / "result.json").write_text(json.dumps({"kind": "source", "input": digest}))
+        with self.assertRaisesRegex(ValueError, "初稿源码"):
+            pipeline.author(self.run_dir, self.case, "v0", stage=stage)
+        self.assertFalse(self.v0.exists())
+
+    def test_draft_seed_survives_interruption(self):
+        stage = self.source_stage()
+        job = self.interrupted_author("v0", stage=stage)
+        before = cf.manifest(job / "1")
+        stage.rename(self.root / "已迁移")
+        pipeline.author(self.run_dir, self.case, "v0", recover=True)
+        self.assertEqual(before, cf.manifest(job / "1"))
+        self.assertEqual(caps.report(self.run_dir, "v0")["attempt"], "2")
+        reviews.review(self.v0, self.case)
+        reviews.verify_decision(self.v0, self.case)
+
+    def test_retry_cannot_replace_checkpoint_note(self):
+        self.mode = "transient"
+        stage = self.source_stage()
+        original = dispatch.run
+
+        def change(*args, **kwargs):
+            result = original(*args, **kwargs)
+            (self.run_dir / "work/v0/HANDOFF.md").write_text("unapproved")
+            return result
+
+        with patch.object(dispatch, "run", change), self.assertRaisesRegex(ValueError, "停止自动重试"):
+            pipeline.author(self.run_dir, self.case, "v0", stage=stage)
+        self.assertFalse((self.v0 / "author/2").exists())
+        self.assertFalse(caps.report(self.run_dir, "v0", unfinished=True)["delivered"])
+
+    def test_private_delivery_cannot_be_a_visual_change(self):
+        delivery = self.root / "交付要求"
+        delivery.write_bytes("只给作者\r\n再一行\r\n".encode())
+        run = self.root / "另一工单"
+        with self.assertRaisesRegex(ValueError, "作者专属"):
+            cf.prepare(self.opts[0], run, delivery, *self.opts[3:], delivery=delivery)
+        cf.prepare(self.opts[0], run, *self.opts[2:], delivery=delivery)
+        case = cf.load_case(run)
+        self.assertIn("只给作者\n再一行", case["templates"]["author"])
+        self.assertEqual(self.preview("draft", run)["delivery_sha256"], cf.sha(delivery))
+        pipeline.author(run, case, "v0")
+        reviews.review(run / "v0", case)
+        renamed = self.root / "改名"
+        delivery.rename(renamed)
+        with self.assertRaisesRegex(ValueError, "作者专属"):
+            pipeline.author(run, case, "v1", change=renamed)
+        self.assertFalse((run / "v1").exists())
+
+    def test_private_author_handoff(self):
+        self.mode = "handoff"
+        self.draft()
+        modified = self.run_dir / "work/v0/HANDOFF.md"
+        modified.write_text("改动工作区")
+        with self.assertRaisesRegex(ValueError, "作者专属"):
+            cf.visual_text(modified)
+        self.draft()
+        reviews.review(self.v0, self.case)
+        pipeline.author(self.run_dir, self.case, "v1")
+        reviews.review(self.v1, self.case)
+        change = self.root / "change"
+        change.write_text("暖色")
+        pipeline.author(self.run_dir, self.case, "v2", change)
+        self.assertEqual(self.received, {"v0": None, "v1": "私有交接 v0", "v2": "私有交接 v1"})
+        for version in (self.v0, self.v1):
+            note = version / "handoff/HANDOFF.md"
+            self.assertEqual(cf.read(version / "snapshot.json")["handoff"], cf.sha(note))
+            self.assertNotIn("HANDOFF.md", cf.manifest(version / "snapshot"))
+            for role in reviews.roles(version):
+                self.assertNotIn("HANDOFF.md", cf.manifest(version / role / "package"))
+                self.assertNotIn("私有交接", (version / role / "1/prompt.txt").read_text())
+        (self.v0 / "handoff/HANDOFF.md").unlink()
+        with self.assertRaises(ValueError):
+            reviews.verify_decision(self.v1, self.case)
+
+    def test_handoff_fails_before_dispatch(self):
+        self.mode = "handoff"
+        self.draft()
+        reviews.review(self.v0, self.case)
+        with patch.object(isolation, "probe", return_value={"marker": "wrong"}):
+            with self.assertRaisesRegex(ValueError, "实际挂载"):
+                pipeline.author(self.run_dir, self.case, "v1")
+        (self.run_dir / "work/v1/HANDOFF.md").unlink()
+        with self.assertRaisesRegex(ValueError, "起始文件"):
+            pipeline.author(self.run_dir, self.case, "v1")
+        (self.v0 / "handoff/HANDOFF.md").write_text("调换")
+        with self.assertRaisesRegex(ValueError, "快照"):
+            pipeline.author(self.run_dir, self.case, "v1")
+        self.assertEqual(len(self.launched), 3)
+
     def test_complete_and_repeat(self):
         self.draft()
         self.draft()
@@ -445,6 +1002,35 @@ class Trial(unittest.TestCase):
                     pipeline.author(run, self.case, "v0")
         self.assertEqual(self.launched, [])
 
+    def test_review_retry_refuses_changed_materials_before_launch(self):
+        self.draft()
+        self.mode = "transient"
+        original = dispatch.run
+
+        def change(*a, **kw):
+            outcome = original(*a, **kw)
+            (self.v0 / "visual/package/extra.md").touch()
+            return outcome
+
+        with patch.object(dispatch, "run", change), self.assertRaisesRegex(ValueError, "授权清单|首审"):
+            reviews.send_review(self.v0, "visual", self.case, threading.Event())
+        self.assertFalse((self.v0 / "visual/2").exists())
+
+    def test_retry_cannot_introduce_unselected_skill(self):
+        self.mode = "transient"
+        original = dispatch.run
+
+        def change(*a, **kw):
+            outcome = original(*a, **kw)
+            path = self.run_dir / "work/v0/.agents/skills/extra/SKILL.md"
+            path.parent.mkdir(parents=True)
+            path.touch()
+            return outcome
+
+        with patch.object(dispatch, "run", change), self.assertRaisesRegex(ValueError, "重试时"):
+            self.draft()
+        self.assertFalse((self.v0 / "author/2").exists())
+
     def test_single_transient_retry_and_stop(self):
         self.mode = "transient"
         for _ in range(2):
@@ -453,6 +1039,95 @@ class Trial(unittest.TestCase):
         self.assertEqual(len(self.launched), 2)
         first, second = [cf.read(self.v0 / f"author/{n}/request.json") for n in (1, 2)]
         self.assertGreater(first["timeout"], second["timeout"])
+
+    def interrupted_author(self, version, *, stage=None):
+        with patch.object(pipeline, "snapshot"):
+            pipeline.author(self.run_dir, self.case, version, stage=stage)
+        job = self.run_dir / version / "author"
+        first = job / "1"
+        for file in ("process.json", "answer.txt"):
+            (first / file).unlink()
+        stream = first / "run.events.jsonl"
+        stream.write_bytes(b"".join(stream.read_bytes().splitlines(keepends=True)[:2]))
+        (first / "status.json").write_text(json.dumps({
+            "state": "running", "ok": False, "exit_code": None, "pid": 99999999, "start_ticks": 1
+        }))
+        return job
+
+    def test_author_recovery_keeps_studies_with_original_deadline_and_evidence(self):
+        for version in ("v0", "v1"):
+            job = self.interrupted_author(version)
+            files = cf.manifest(job / "1")
+            clock = cf.read(job / "clock.json")
+            with self.assertRaisesRegex(ValueError, "未收齐"):
+                pipeline.author(self.run_dir, self.case, version)
+            pipeline.author(self.run_dir, self.case, version, recover=True)
+            self.assertEqual(cf.manifest(job / "1"), files)
+            self.assertEqual(cf.read(job / "clock.json"), clock)
+            self.assertLess(cf.read(job / "2/request.json")["timeout"], cf.read(job / "1/request.json")["timeout"])
+            self.assertIn("studies/check.py", cf.read(job / "probe-2.json")["retry_files"])
+            trace = caps.report(self.run_dir, version)
+            self.assertEqual(trace["attempt"], "2")
+            self.assertEqual(trace["prior_attempt"], dict(attempt="1", state="interrupted", resources=[]))
+            reviews.review(job.parent, self.case)
+            reviews.verify_decision(job.parent, self.case)
+            with self.assertRaises(ValueError):
+                pipeline.author(self.run_dir, self.case, version, recover=True)
+            self.assertEqual(self.launched.count(("author", version)), 2)
+        (job / "1/stderr.log").write_text("changed")
+        with self.assertRaisesRegex(ValueError, "中断证据"):
+            reviews.verify_decision(self.v1, self.case)
+
+    def test_resource_mentions_are_separate_for_interrupted_authors(self):
+        source = self.root / "tips"
+        source.mkdir()
+        (source / "README.md").write_text("Local tip")
+        pack = self.root / "registered"
+        digest = caps.pack(source, pack, "tips", "guide", "经验", ["README.md"], [])
+        self.run_dir = self.root / "with_pack"
+        cf.prepare(self.opts[0], self.run_dir, *self.opts[2:], packs=[(pack, digest)])
+        self.case = cf.load_case(self.run_dir)
+        job = self.interrupted_author("v0")
+        event = dict(type="item.completed", item=dict(type="command_execution",
+                     command="cat tools/capabilities/tips/README.md", exit_code=0))
+        with (job / "1/run.events.jsonl").open("a") as stream:
+            stream.write(json.dumps(event) + "\n")
+        pipeline.author(self.run_dir, self.case, "v0", recover=True)
+        trace = caps.report(self.run_dir, "v0")
+        self.assertEqual(trace["resources"][0]["command_mentions"], [])
+        self.assertEqual(trace["prior_attempt"]["resources"][0]["command_mentions"], [dict(line=3, exit_code=0)])
+
+    def test_author_recovery_requires_original_and_unmodified_inputs(self):
+        def recover():
+            pipeline.author(self.run_dir, self.case, "v0", recover=True)
+        with self.assertRaises(ValueError):
+            recover()
+        self.assertFalse(self.v0.exists())
+        job = self.interrupted_author("v0")
+        with patch.object(dispatch, "active", return_value=True), self.assertRaisesRegex(ValueError, "退出"):
+            recover()
+        with patch.object(time, "time", return_value=time.time() + 3601), self.assertRaisesRegex(ValueError, "窗口"):
+            recover()
+        record = job / "1/status.json"
+        data = cf.read(record)
+        for field, value in (("pid", 0), ("pid", -1), ("start_ticks", "1"), ("start_ticks", -1)):
+            record.write_text(json.dumps({**data, field: value}))
+            self.assertIsNone(dispatch.active(job / "1"))
+            with self.assertRaisesRegex(ValueError, "退出"):
+                recover()
+        record.write_text(json.dumps(data))
+        request = job / "1/request.json"
+        data = cf.read(request)
+        for value in (-1, 0, False, True, "600"):
+            request.write_text(json.dumps({**data, "timeout": value}))
+            with self.assertRaisesRegex(ValueError, "不在本轮时限"):
+                recover()
+        request.write_text(json.dumps(data))
+        (self.run_dir / "work/v0/assets/unlisted").touch()
+        with self.assertRaisesRegex(ValueError, "重试时作者材料"):
+            recover()
+        self.assertFalse((job / "interruption.json").exists())
+        self.assertFalse((job / "2").exists())
 
     def orphan(self):
         self.draft()
@@ -574,6 +1249,31 @@ class Trial(unittest.TestCase):
         self.assertEqual(stop.exception.code, 2)
         self.assertFalse((self.run_dir / "v3").exists())
         self.assertEqual(len(self.launched), 11)
+
+    def test_base_freeze_includes_local_modules_and_excludes_private_files(self):
+        dest = self.root / "独立副本"
+        digest = base.freeze(dest)
+        self.assertEqual(digest, self.case["base_sha256"])
+        files = cf.manifest(dest)
+        self.assertEqual(set(files), {*base.RUNTIME, *base.EXTRAS, "SHA256SUMS"})
+        self.assertIn("src/strata/checkpoint.py", files)
+        self.assertIn("src/strata/library.py", files)
+        self.assertIn("src/strata/capabilities.py", base.RUNTIME)
+        self.assertIn("src/strata/review_views.py", base.RUNTIME)
+        result = subprocess.run([dest / "strata", "base"], cwd=self.root, capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.strip(), digest)
+        self.assertFalse(any(name.startswith("private/") for name in files))
+        with self.assertRaises(ValueError):
+            base.freeze(dest)
+        with self.assertRaises(ValueError):
+            base.freeze(self.run_dir / "copy")
+        with patch.object(base, "REPO", dest):
+            self.assertEqual(digest, base.identity())
+            (dest / "src/strata/checkpoint.py").write_text("# changed")
+            self.assertNotEqual(digest, base.identity())
+            with redirect_stdout(StringIO()) as text:
+                pipeline.show(self.run_dir, self.case)
+            self.assertIn("建项基座与当前不同", text.getvalue())
 
     def test_brief_and_whitelist(self):
         self.assertEqual(self.case["asset"], "assets/base.fbx")

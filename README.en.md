@@ -226,7 +226,7 @@ The `init` command only creates a project. Starting a session also requires a va
 
 **Can I retry an interrupted run?**
 
-First run `./strata status "$RUN"`. Wait if the scheduler still holds the lock or the process is alive. If an external failure interrupted the first review attempt, all related processes have exited, and the original time limit has not expired, you can try recovery once with `./strata review "$RUN" v0 --recover-interrupted`. Replace `v0` with the affected version.
+First run `./strata status "$RUN"`. Wait if the scheduler still holds the lock or the process is alive. If an external failure interrupted the first attempt, all related processes have exited and the original deadline has yet to pass, append `--recover-interrupted` to the original `draft`, `repair` or `review` command. This allows one new session with the original deadline and preserves the interrupted stream. Authors resume with the verified working files and studies. Reviewers receive the same package as before. A timeout, a final answer or missing evidence precludes recovery.
 
 **Which files can I share?**
 
