@@ -144,12 +144,32 @@ run-001/
 If the draft receives a `revise` decision, run the commands below. For a second revision, change `--from v0` to `--from v1` and review `v2`.
 
 ```bash
+./strata repair "$RUN" --from v0 --dry-run
 ./strata repair "$RUN" --from v0
 ./strata review "$RUN" v1
 cat "$RUN/v1/result.md"
 ```
 
-Each revision also produces a `compare/` directory. The `losses` field in `decision.json` lists details each version lost relative to the other. To revise an accepted version, append `--change "$WORK/change.md"` to the `repair` command. Describe only the new visual requirements in that file.
+Use the same options for the preview and the actual revision. You can combine both of these options.
+
+- `--author-note "$WORK/feedback.md"` sends feedback only to the author of this revision. The preview shows a digest in `author_note_sha256`. The full text stays in the local task and author request records.
+- `--change "$WORK/change.md"` updates the visual requirements for authors and reviewers from this revision onward. Check `review_goal` in the preview. Revising an accepted version still requires an explicit change.
+
+Each revision also produces a `compare/` directory. The `losses` field in `decision.json` lists details each version lost relative to the other.
+
+### Record feedback on an anonymous image
+
+After storing both versions with `library add`, use `library note` to record a viewer's comment locally. For example, suppose A in the `v1` comparison corresponds to `v0`.
+
+```bash
+LIB="$HOME/strata-work/library"
+./strata library add "$LIB" "Portrait" "$RUN/v0"
+./strata library add "$LIB" "Portrait" "$RUN/v1"
+./strata library note "$LIB" "Portrait" v0 'I prefer the expression in A.' \
+  --shown v1 "$RUN/v1/compare/package/A.png"
+```
+
+Use the viewer's actual words and the exact image shown. Labels are randomized for each comparison. The original PNG can be renamed. A screenshot, a re-encoded image, an ambiguous match, or a version mismatch stops the write. Library notes stay local and do not affect review decisions. See the [feedback guide in Chinese](docs/creative-review.md).
 
 ### Reproduce a render
 
@@ -195,6 +215,7 @@ The same approach can carry over to other domains. Separate production from revi
 strata/
 ├── strata                       # Command-line entry point
 ├── configs/                     # Example machine and project TOML files
+├── docs/creative-review.md      # Feedback and revision guide (Chinese)
 ├── src/
 │   ├── cli.py                   # Project creation and command routing
 │   ├── run.py                   # Workflow dependencies and startup

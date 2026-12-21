@@ -122,7 +122,13 @@ class Trial(unittest.TestCase):
                 (work / "src").mkdir(exist_ok=True)
                 (work / "src/build.py").write_text("test")
                 (work / "scene.blend").write_text("模拟场景")
-                if self.mode != "no-still":
+                if self.mode == "variant":
+                    image = Image.new("RGBA", (30, 20), (20, 30, 40, 255))
+                    image.putpixel((1, 0), (0, 0, 0, 128))
+                    info = PngInfo()
+                    info.add_text("File", "只在原图")
+                    image.save(work / "render.png", pnginfo=info)
+                elif self.mode != "no-still":
                     still(work / "render.png")
                 (work / "studies").mkdir(exist_ok=True)
                 (work / "studies/check.py").write_text("# local study")
@@ -671,6 +677,60 @@ class Trial(unittest.TestCase):
             {"quote": "  层次好。", "score": "8/10", "reason": "明暗清楚", "adoption": "只采用配色"}])
         self.assertEqual(self.library("find", lib, "未命中"), [])
 
+    def test_library_shown_checks_pair_and_resolves_renamed_image(self):
+        self.draft()
+        reviews.review(self.v0, self.case)
+        self.mode = "variant"
+        pipeline.author(self.run_dir, self.case, "v1")
+        reviews.review(self.v1, self.case)
+        before = cf.manifest(self.run_dir)
+        lib, name = self.root / "资料库", "示例"
+        self.library("add", lib, name, self.v1)
+        labels = cf.read(self.v1 / "decision.json")["labels"]
+        png = self.root / "03.png"
+        shown = ["--shown", "v1", png]
+        shutil.copyfile(self.v1 / "compare/package/A.png", png)
+        self.library("note", lib, name, "v1", "缺起点", *shown, ok=False)
+        self.library("add", lib, name, self.v0)
+        for key, version in labels.items():
+            shutil.copyfile(self.v1 / f"compare/package/{key}.png", png)
+            other = "v1" if version == "v0" else "v0"
+            self.library("note", lib, name, other, "记错版", *shown, ok=False)
+            self.library("note", lib, name, version, "错轮", "--shown", "v0", png, ok=False)
+            self.library("note", lib, name, version, "重复", *shown, *shown, ok=False)
+            self.library("note", lib, name, version, "图三", *shown, "--reason", "神态")
+            records = self.library("find", lib, "神态")
+            (row,) = next(r["feedback"] for r in records if r["version"] == version)
+            self.assertEqual(row, {"quote": "图三", "reason": "神态", "shown": {
+                "round": "v1", "other_version": other, "label": key, "sha256": cf.sha(png),
+                "decision_sha256": cf.sha(self.v1 / "decision.json")}})
+            still(png)
+            self.library("note", lib, name, version, "换了图", *shown, ok=False)
+        self.assertEqual(cf.manifest(self.run_dir), before)
+        png.unlink()
+        self.run_dir.rename(self.root / "移走")
+        self.assertEqual(len(self.library("find", lib, "图三")), 2)
+        entry = next((lib / name / "v0").glob("note-*.json"))
+        record = cf.read(entry)
+        record["shown"]["decision_sha256"] = "0" * 64
+        entry.write_text(json.dumps(record))
+        self.library("find", lib, "图三", ok=False)
+        entry.unlink()
+        (lib / name / "v1/decision.json").write_text("{}")
+        self.library("find", lib, "图三", ok=False)
+
+    def test_library_shown_rejects_ambiguous_identical_images(self):
+        self.draft()
+        reviews.review(self.v0, self.case)
+        pipeline.author(self.run_dir, self.case, "v1")
+        reviews.review(self.v1, self.case)
+        lib = self.root / "资料库"
+        for version in (self.v0, self.v1):
+            self.library("add", lib, "相同", version)
+        self.library("note", lib, "相同", "v0", "A", "--shown", "v1",
+                     self.v1 / "compare/package/A.png", ok=False)
+        self.assertFalse(list(lib.rglob("note-*.json")))
+
     def test_library_rejects_unsafe_paths_and_changed_files(self):
         self.draft()
         reviews.review(self.v0, self.case)
@@ -795,6 +855,96 @@ class Trial(unittest.TestCase):
             text = (self.v1 / role / "1/prompt.txt").read_text()
             self.assertIn(plans[1]["review_goal"], text)
             self.assertNotIn("背景浅灰", text)
+
+    def test_author_note_stays_in_one_revision_and_preserves_blind_inputs(self):
+        self.mode = "handoff"
+        self.draft()
+        reviews.review(self.v0, self.case)
+        note, change = self.root / "看稿意见", self.root / "画面变更"
+        text = "正面神态很好。\n转过来时整条轮廓有点僵硬。{goal}"
+        note.write_text(text)
+        change.write_text("背景浅灰")
+        args = ["repair", self.run_dir, "--from", "v0", "--change", change]
+        baseline = self.preview(*args)
+        args += ["--author-note", note]
+        plan = self.preview(*args)
+        self.assertEqual(plan.pop("author_note_sha256"), cf.sha(note))
+        self.assertEqual(plan, baseline)
+        self.assertNotIn(text, str(plan))
+        with patch.object(sys, "argv", ["strata", *map(str, args)]):
+            pipeline.main()
+        task = cf.read(self.v1 / "task.json")
+        self.assertEqual(task["author_note"], text)
+        self.assertEqual(task["changes"], ["背景浅灰"])
+        self.assertEqual(self.received["v1"], "私有交接 v0")
+        prompt = (self.v1 / "author/1/prompt.txt").read_text()
+        self.assertEqual(prompt.count(text), 1)
+        self.assertIn("额发遮眼", prompt)
+        self.assertIn(plan["review_goal"], prompt)
+        note.write_text("换个方向")
+        with self.assertRaisesRegex(ValueError, "不同需求"):
+            pipeline.author(self.run_dir, self.case, "v1", change, author_note=note)
+        note.unlink()
+        reviews.review(self.v1, self.case)
+        for role in reviews.roles(self.v1):
+            job = self.v1 / role
+            expected = briefs.review(role, self.case, ["背景浅灰"], jobs.utc(jobs.deadline_for(job, role, self.case)))
+            self.assertEqual((job / "1/prompt.txt").read_text(), expected)
+            self.assertFalse(any(text.encode() in (job / "package" / k).read_bytes()
+                                 for k in cf.manifest(job / "package")))
+        self.assertNotIn("正面神态", (self.v1 / "decision.json").read_text())
+        self.assertNotIn("正面神态", (self.v1 / "result.md").read_text())
+        change.write_bytes(b"\xef\xbb\xbf" + text.replace("\n", "\r\n").encode() + b"\r\n")
+        with self.assertRaisesRegex(ValueError, "作者反馈"):
+            pipeline.author(self.run_dir, self.case, "v2", change)
+        with self.assertRaisesRegex(ValueError, "已通过"):
+            pipeline.author(self.run_dir, self.case, "v2", author_note=change)
+        change.write_text("增加树影")
+        pipeline.author(self.run_dir, self.case, "v2", change)
+        self.assertNotIn("正面神态", (self.run_dir / "v2/author/1/prompt.txt").read_text())
+        self.assertNotIn("author_note", cf.read(self.run_dir / "v2/task.json"))
+        (self.v1 / "task.json").write_text(json.dumps(dict(task, author_note="事后补写")))
+        with self.assertRaisesRegex(ValueError, "交接"):
+            reviews.verify_decision(self.v1, self.case)
+
+    def test_author_note_can_accompany_a_repair_without_changing_the_brief(self):
+        self.draft()
+        reviews.review(self.v0, self.case)
+        note = self.root / "本轮反馈"
+        note.write_bytes(b"\xef\xbb\xbf  Keep the smile.\r\nCheck the pose.\r\n")
+        pipeline.author(self.run_dir, self.case, "v1", author_note=note)
+        prompt = (self.v1 / "author/1/prompt.txt").read_text()
+        self.assertIn("Keep the smile.\nCheck the pose.", prompt)
+        self.assertIn("Repair the following reproducible issues", prompt)
+        self.assertEqual(cf.read(self.v1 / "task.json")["changes"], [])
+        with self.assertRaisesRegex(ValueError, "不同需求"):
+            pipeline.author(self.run_dir, self.case, "v1")
+        pipeline.author(self.run_dir, self.case, "v1", author_note=note)
+        self.assertEqual(self.launched.count(("author", "v1")), 1)
+        reviews.review(self.v1, self.case)
+        self.assertEqual(reviews.verify_decision(self.v1, self.case)["state"], "accepted")
+
+    def test_author_note_rejected_before_assignment(self):
+        self.draft()
+        reviews.review(self.v0, self.case)
+        note, copy = self.root / "反馈", self.root / "复制"
+        args = ["repair", self.run_dir, "--from", "v0", "--author-note", note]
+        for data in (b"\n ", b"abc\0", b"\xff", "画面目标".encode()):
+            note.write_bytes(data)
+            with self.assertRaises(ValueError):
+                self.preview(*args)
+        note.write_text("保持微笑")
+        shutil.copyfile(note, copy)
+        with self.assertRaisesRegex(ValueError, "作者反馈"):
+            self.preview(*args, "--change", copy)
+        with self.assertRaisesRegex(ValueError, "重复"):
+            self.preview(*args, "--author-note", copy)
+        note.unlink()
+        note.symlink_to(copy)
+        with self.assertRaisesRegex(ValueError, "独立"):
+            self.preview(*args)
+        self.assertFalse(self.v1.exists())
+        self.assertEqual(len(self.launched), 3)
 
     def test_wrong_checkpoint_rejected_before_version_or_clock(self):
         stage = self.source_stage()
@@ -1258,6 +1408,7 @@ class Trial(unittest.TestCase):
         self.assertEqual(set(files), {*base.RUNTIME, *base.EXTRAS, "SHA256SUMS"})
         self.assertIn("src/strata/checkpoint.py", files)
         self.assertIn("src/strata/library.py", files)
+        self.assertIn("docs/creative-review.md", files)
         self.assertIn("src/strata/capabilities.py", base.RUNTIME)
         self.assertIn("src/strata/review_views.py", base.RUNTIME)
         result = subprocess.run([dest / "strata", "base"], cwd=self.root, capture_output=True, text=True, check=True)

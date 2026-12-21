@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import argparse
 import fcntl
+import hashlib
 import json
 from pathlib import Path
 import time
@@ -32,13 +33,21 @@ def exclusive(run):
         yield
 
 
-def _repair_task(run, case, index, change):
+def _repair_task(run, case, index, change, author_note):
     from .reviews import verify_decision, feedback
     previous = run / VERSIONS[index - 1]
     decision = verify_decision(previous, case)
     require(decision["state"] in ("accepted", "revise"), "上版证据不全")
     require(decision["state"] == "revise" or change, "上版已通过，请明确提供需求变更")
-    changes = read(previous / "task.json")["changes"].copy()
+    prior_tasks = [read(run / v / "task.json") for v in VERSIONS[:index]]
+    changes = prior_tasks[-1]["changes"].copy()
+    task = {"changes": changes, "handoff": feedback(decision, bool(change))}
+    if author_note is not None:
+        require(author_note.is_file() and not author_note.is_symlink() and author_note.stat().st_nlink == 1,
+                "请提供独立的作者反馈文件")
+        text = author_note.read_text(encoding="utf-8-sig").strip()
+        require(text and "\0" not in text, "作者反馈须为非空 UTF-8 文本")
+        task["author_note"] = text
     if change:
         # --change 会送审。已知的作者专属文件不能改名后直接充当画面需求。
         private = set(capabilities.author_files(case).values())
@@ -51,7 +60,10 @@ def _repair_task(run, case, index, change):
         if seed_note.exists():
             private.add(sha(seed_note))
         changes.append(visual_text(change, case["runtime"]["model"], exclude=private))
-    return {"changes": changes, "handoff": feedback(decision, bool(change))}, author_files(previous)
+    public = {s.removeprefix("\ufeff").strip() for s in (case["goal"], *changes)}
+    require(all(t.get("author_note") not in public for t in [*prior_tasks, task]),
+            "作者反馈不能用作公开视觉需求")
+    return task, author_files(previous)
 
 
 def _draft_task(run, case, stage):
@@ -81,6 +93,8 @@ def _preview(run, case, version, previous, task, files):
         "from": previous.name if previous else None, "checkpoint": task.get("checkpoint"),
         "model": case["runtime"]["model"], "effort": case["runtime"]["effort"],
         "layerfs": "layerfs" in case["runtime"], "delivery_sha256": case.get("delivery_sha256"),
+        **({"author_note_sha256": hashlib.sha256(task["author_note"].encode()).hexdigest()}
+           if "author_note" in task else {}),
         "author_files": files, "author_marker": "STRATA_ISOLATED " + isolation.digest_files(files),
         "review_goal": briefs.goal(case, task["changes"]),
         "review_views": case.get("review_views", []),
@@ -88,13 +102,14 @@ def _preview(run, case, version, previous, task, files):
     }, ensure_ascii=False, indent=2))
 
 
-def author(run, case, version, change=None, *, recover=False, stage=None, dry_run=False):
+def author(run, case, version, change=None, *, recover=False, stage=None, dry_run=False, author_note=None):
     folder = run / version
     job = folder / "author"
     work = run / "work" / version
     seed = folder / "seed"
     index = VERSIONS.index(version)
     require(not stage or not index, "仅初稿可以指定阶段快照")
+    require(author_note is None or index, "仅返修可以指定作者反馈")
     require(not folder.is_symlink() and not job.is_symlink(), "作者工单路径不能为链接")
     if dry_run:
         require(not recover and not dispatch_busy(run), "预览仅适用于没有正在派发任务的新版本")
@@ -102,7 +117,7 @@ def author(run, case, version, change=None, *, recover=False, stage=None, dry_ru
         require(not work.exists() and not work.is_symlink(), "作者工作区已存在")
     previous = run / VERSIONS[index - 1] if index else None
     if previous:
-        task, inherited = _repair_task(run, case, index, change)
+        task, inherited = _repair_task(run, case, index, change, author_note)
     else:
         task, inherited = _draft_task(run, case, stage)
     extra = capabilities.author_files(case)
@@ -142,7 +157,7 @@ def author(run, case, version, change=None, *, recover=False, stage=None, dry_ru
         require(manifest(work) == expected, "作者起始文件超出清单或缺失")
     clock = jobs.deadline_for if (job / "1").exists() else jobs.new_job
     deadline = clock(job, "author", case)
-    prompt = briefs.create(case, task["changes"], task["handoff"], jobs.utc(deadline))
+    prompt = briefs.author_prompt(case, task, jobs.utc(deadline))
     if recover:
         jobs.recover_author(job, case, work, prompt, expected)
     receipt, _ = jobs.launch(job, "author", work, case, prompt, deadline, expected=expected)
@@ -287,7 +302,9 @@ def main():
                                  help="从同一工单的阶段源码与可选交接开始")
         if key == "repair":
             command.add_argument("--from", dest="base_version", required=True, choices=VERSIONS[:-1])
-            command.add_argument("--change", type=Path, help="明确的需求变更文本")
+            command.add_argument("--change", type=Path, help="给作者及审核员的公开画面需求变更")
+            command.add_argument("--author-note", type=Path, action=capabilities.SinglePath,
+                                 help="仅给本轮返修作者的看稿反馈，不改变审核目标")
     args = parser.parse_args()
     if args.cmd == "capability":
         return capabilities.run(args)
@@ -326,7 +343,7 @@ def main():
     if args.cmd in ("draft", "repair"):
         draft = args.cmd == "draft"
         version = "v0" if draft else VERSIONS[VERSIONS.index(args.base_version) + 1]
-        options = {"stage": args.checkpoint} if draft else {"change": args.change}
+        options = {"stage": args.checkpoint} if draft else {"change": args.change, "author_note": args.author_note}
         if args.dry_run:
             return author(run, case, version, recover=args.recover_interrupted, dry_run=True, **options)
         with exclusive(run):

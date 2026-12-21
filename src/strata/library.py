@@ -6,6 +6,7 @@ import time
 
 from .casefiles import VERSIONS, copy_files, read, require, save, sha, staging
 from .isolation import REPO
+from .tools.image import read_still
 
 IMAGE = "snapshot/render.png"
 DECISION = "decision.json"
@@ -76,6 +77,29 @@ def load(folder):
             "image": str(folder / IMAGE), "decision": str(folder / DECISION)}
 
 
+def _comparison(folder, version, digest):
+    """按该轮匿名主图的内容还原指代，不信任展示名或其他轮次的编号。"""
+    require(version in VERSIONS[1:], "请选择比较轮次 v1 或 v2")
+    prior = VERSIONS[VERSIONS.index(version) - 1]
+    pair = {prior, version}
+    require(folder.name in pair, "所记版本未参加这轮比较")
+    other = prior if folder.name == version else version
+    load(entry(folder.parent.parent, folder.parent.name, other))
+    current, previous = folder.parent / version, folder.parent / prior
+    decision = read(current / DECISION)
+    labels = decision["labels"]
+    require(decision["version"] == version and decision["previous"] == sha(previous / DECISION)
+            and set(labels) == {"A", "B"} and set(labels.values()) == pair,
+            "资料库中的两版与比较记录不符")
+    files = decision["packages"]["compare"]
+    matches = [key for key in labels if files[key + ".png"] == digest]
+    require(len(matches) == 1, "展示图须唯一匹配该轮匿名主图，请检查原文件与比较轮次")
+    label = matches[0]
+    require(labels[label] == folder.name, "展示图与要记录的版本不符")
+    return {"round": version, "label": label, "sha256": digest, "other_version": other,
+            "decision_sha256": sha(current / DECISION)}
+
+
 def note(root, args):
     folder = entry(root, args.name, args.version)
     load(folder)
@@ -85,6 +109,13 @@ def note(root, args):
         value = getattr(args, key)
         if value is not None:
             feedback[key] = value
+    if args.shown:
+        require(len(args.shown) == 1, "--shown 不能重复")
+        version, image = args.shown[0]
+        path = Path(image).expanduser()
+        feedback["shown"] = _comparison(folder, version, sha(path))
+        original = read_still(folder / IMAGE)
+        require(read_still(path, original.size).tobytes() == original.tobytes(), "展示图像素与所记版本不符")
     save(folder / f"note-{time.time_ns()}.json", feedback)
     print(f"已记录 {args.name} {args.version} 的人评")
 
@@ -99,7 +130,13 @@ def find(root, keyword):
         for item in feedback:
             terms.extend(item.get(key, "") for key in ("part", "quote", "paraphrase", "reason", "adoption"))
         if any(keyword in term.casefold() for term in terms):
-            yield {**load(folder), "feedback": feedback}
+            record = load(folder)
+            for item in feedback:
+                if "shown" in item:
+                    shown = item["shown"]
+                    require(_comparison(folder, shown["round"], shown["sha256"]) == shown,
+                            "人评所指的比较记录已变动")
+            yield {**record, "feedback": feedback}
 
 
 def nonempty(text):
@@ -133,6 +170,8 @@ def configure(parser):
     record.add_argument("--score", type=nonempty, help="原评分，保留量表")
     record.add_argument("--reason", type=nonempty, help="理由")
     record.add_argument("--adoption", type=nonempty, help="实际采用情况")
+    record.add_argument("--shown", nargs=2, action="append", metavar=("比较轮次", "匿名主图"),
+                        help="按比较轮次和实际展示的原图核对所记版本，可改文件名")
     search.add_argument("keyword", type=nonempty)
 
 

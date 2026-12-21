@@ -153,7 +153,7 @@ def verify_author_inputs(version, case, attempt):
     require(read(version / "author/probe-1.json")["marker"] ==
             "STRATA_ISOLATED " + isolation.digest_files(inputs), "作者起始挂载与冻结清单不符")
     deadline = jobs.deadline_for(version / "author", "author", case)
-    prompt = briefs.create(case, task["changes"], task["handoff"], jobs.utc(deadline))
+    prompt = briefs.author_prompt(case, task, jobs.utc(deadline))
     require((attempt / "prompt.txt").read_text() == prompt, "作者交接和实际请求不符")
     return task
 

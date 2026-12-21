@@ -44,6 +44,13 @@ def create(case, changes, handoff, deadline):
     ).strip()
 
 
+def author_prompt(case, task, deadline):
+    handoff = task["handoff"]
+    if "author_note" in task:
+        handoff += "\n\nPrivate feedback for this revision only:\n" + task["author_note"]
+    return create(case, task["changes"], handoff, deadline)
+
+
 def review(role, case, changes, deadline):
     frozen = case["templates"]
     return frozen["review"].format(
