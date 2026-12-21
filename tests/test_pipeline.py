@@ -392,6 +392,63 @@ class Trial(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "作者专属"):
             cf.visual_text(brief, exclude=[cf.sha(brief)])
 
+    def test_paper_style_is_opt_in_frozen_and_author_only(self):
+        run = self.root / "画纸"
+        args = (*self.opts[2:4], None, *self.opts[5:])
+        plain = self.root / "普通"
+        cf.prepare(self.opts[0], plain, *args)
+        default = cf.load_case(plain)
+        self.assertEqual(default["templates"], briefs.templates(scratch=True))
+        self.assertNotIn("capabilities", default)
+        argv = ["strata", "prepare", str(self.opts[0]), str(run), "--from-scratch", "--style", "gufeng-paper"]
+        with patch.object(sys, "argv", argv), patch.object(pipeline.settings, "resolve", return_value=args):
+            pipeline.main()
+        case = cf.load_case(run)
+        self.assertEqual(case["inputs"], default["inputs"])
+        path = "tools/capabilities/gufeng-paper/README.md"
+        digest = cf.sha(cf.ROOT / "styles/gufeng-paper/README.md")
+        self.assertEqual(caps.author_files(case), {path: digest})
+        for role in ("visual", "compare", "engineering"):
+            self.assertEqual(briefs.review(role, case, [], "T"), briefs.review(role, default, [], "T"))
+        for label in ("v0", "v1"):
+            version = run / label
+            pipeline.author(run, case, label)
+            self.assertIn(path, (version / "author/1/prompt.txt").read_text())
+            self.assertEqual(cf.sha(run / "work" / label / path), digest)
+            reviews.review(version, case)
+            for folder in [version / "snapshot", version / "engineering/checks/1/rebuild",
+                           *(version / role / "package" for role in reviews.roles(version))]:
+                self.assertNotIn(path, cf.manifest(folder))
+        (run / "author-input" / path).write_text("changed")
+        with self.assertRaisesRegex(ValueError, "能力包已变动"):
+            cf.load_case(run)
+
+    def test_style_selection_cannot_be_overridden(self):
+        argv = ["strata", "prepare", ".", "run"]
+        with patch.object(sys, "argv", argv + ["--style", "../other"]), redirect_stderr(StringIO()), \
+                self.assertRaises(SystemExit):
+            pipeline.main()
+        with patch.object(sys, "argv", argv + ["--style", "gufeng-paper"] * 2), \
+                self.assertRaisesRegex(ValueError, "不能重复"):
+            pipeline.main()
+        source, pack = self.root / "外部", self.root / "包"
+        source.mkdir()
+        (source / "README.md").write_text("Other advice")
+        for name in ("gufeng-paper", "tips"):
+            digest = caps.pack(source, pack / name, name, "guide", "说明", ["README.md"], [])
+            opts = dict(style="gufeng-paper", packs=[(pack / name, digest)])
+            run = self.root / name
+            if name == "gufeng-paper":
+                with self.assertRaisesRegex(ValueError, "重复的能力名称"):
+                    cf.prepare(self.opts[0], run, *self.opts[2:], **opts)
+                self.assertFalse(run.exists())
+            else:
+                cf.prepare(self.opts[0], run, *self.opts[2:], **opts)
+                case = cf.load_case(run)
+                self.assertEqual(len(caps.author_files(case)), 2)
+                for path in caps.author_files(case):
+                    self.assertIn(path, briefs.create(case, [], "", "T"))
+
     def test_scratch_inspection(self):
         self.run_dir = self.root / "scratch"
         extra = self.root / "delivery.txt"
@@ -1409,6 +1466,8 @@ class Trial(unittest.TestCase):
         self.assertIn("src/strata/checkpoint.py", files)
         self.assertIn("src/strata/library.py", files)
         self.assertIn("docs/creative-review.md", files)
+        for name in caps.STYLES:
+            self.assertIn(f"src/strata/styles/{name}/README.md", files)
         self.assertIn("src/strata/capabilities.py", base.RUNTIME)
         self.assertIn("src/strata/review_views.py", base.RUNTIME)
         result = subprocess.run([dest / "strata", "base"], cwd=self.root, capture_output=True, text=True, check=True)

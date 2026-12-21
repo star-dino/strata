@@ -123,7 +123,7 @@ def engineering_copies(case):
 
 
 def prepare(project, run, brief, refs, base, size, blender, runtime, *, delivery=None, pinned=None,
-            engineering_ref=None, packs=None, review_camera=None, review_views=None):
+            engineering_ref=None, packs=None, style=None, review_camera=None, review_views=None):
     project, run = project.resolve(), run.absolute()
     require(not run.resolve().is_relative_to(REPO) and not project.is_relative_to(REPO),
             "项目及证据请放在源码目录外")
@@ -231,9 +231,9 @@ def prepare(project, run, brief, refs, base, size, blender, runtime, *, delivery
                 templates["task"][role] += " Inspect each additional view alongside the portrait."
                 templates["files"][role] += ", " + ", ".join(
                     f"{label}/{name}.png" for label in labels for name in review_views)
-        if packs:
+        if packs or style is not None:
             from .capabilities import freeze
-            extra["capabilities"] = freeze(packs, temp / "author-input", files, templates)
+            extra["capabilities"] = freeze(packs or (), temp / "author-input", files, templates, style=style)
         private = {h for r in extra.get("capabilities", []) for h in r["files"].values()}
         private.update(extra[k] for k in ("review_camera_sha256", "delivery_sha256") if k in extra)
         goal = visual_text(brief, runtime["model"], exclude=private)

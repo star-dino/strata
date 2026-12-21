@@ -269,6 +269,8 @@ def main():
                      help="用资料库中已登记的起点，若另给底模则要求摘要一致")
     new.add_argument("--capability", nargs=2, action="append", metavar=("PACK", "SHA256"),
                      help="只给作者的能力包与核准摘要，可重复")
+    new.add_argument("--style", choices=capabilities.STYLES, action=capabilities.SinglePath,
+                     help="只给作者的风格指南，默认不选。gufeng-paper 为古风动画风格（画纸风格）")
     new.add_argument("--review-camera", nargs=2, action="append", metavar=("SCRIPT", "SHA256"),
                      help="从正式场景离线生成审核附图的独立机位脚本及核准摘要")
     new.add_argument("--review-view", action="append", metavar="NAME",
@@ -330,7 +332,7 @@ def main():
                 "同一编号只能指定一次 --engineering-ref")
         require(not args.review_camera or len(args.review_camera) == 1, "只能指定一次 --review-camera")
         prepare(args.project, args.run, *settings.resolve(args, pinned=pinned),
-                delivery=args.delivery, pinned=pinned, packs=args.capability,
+                delivery=args.delivery, pinned=pinned, packs=args.capability, style=args.style,
                 review_camera=args.review_camera[0] if args.review_camera else None, review_views=args.review_view,
                 engineering_ref=args.engineering_ref)
         return

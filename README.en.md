@@ -101,6 +101,8 @@ Replace `your-model-id` with a model ID available to your account. None of the s
 
 The `prepare` command saves the inputs and effective settings for this run. If you change the project settings, run `prepare` again with a new directory such as `$WORK/run-002`. Existing runs keep their original settings.
 
+For a Chinese period animation look with ink lines and light washes, add `--style gufeng-paper` to `prepare`. The optional [paper style guide](src/strata/styles/gufeng-paper/README.md) goes to the draft and revision authors only. It works with a base mesh or with `--from-scratch` after removing `base` from the project configuration. No external skill is required. Include the desired visual qualities in the brief if reviewers should assess them. Use `./strata draft "$RUN" --dry-run` to check the guide under `author_files` and the public brief under `review_goal`.
+
 ### 4. Create and review the draft
 
 **Model usage starts here.** The `draft` command starts the author session. The `review` command starts separate visual and engineering reviews of the draft. Wait for each command to finish successfully before running the next one.

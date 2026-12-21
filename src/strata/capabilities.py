@@ -9,11 +9,12 @@ from pathlib import Path
 import re
 
 from .casefiles import VERSIONS, copy_files, load_case, manifest, read, require, save, sha, staging
-from .isolation import REPO
+from .isolation import REPO, ROOT
 
 KINDS = {"tool": ("tools/capabilities", "README.md"),
          "skill": (".agents/skills", "SKILL.md"),
          "guide": ("tools/capabilities", "README.md")}
+STYLES = {"gufeng-paper": "古风动画风格（画纸风格）"}
 DOCS = {".md", ".png", ".jpg", ".jpeg"}
 CODE = {".py", ".json", ".yaml", ".yml"}
 
@@ -112,19 +113,30 @@ def selected(records, inputs):
     return files
 
 
-def freeze(packs, root, inputs, templates):
-    records = []
+def freeze(packs, root, inputs, templates, *, style=None):
+    resources = []
+    if style is not None:
+        require(style in STYLES, "未知的作者风格")
+        source = ROOT / "styles" / style
+        _ordinary(source)
+        guide = dict(name=style, kind="guide", purpose=STYLES[style],
+                     files={"README.md": sha(source / "README.md")}, bind={})
+        resources.append((source, guide))
+        templates["author"] += f"\nRead {prefix(guide)}README.md before choosing materials and linework."
+    entries = []
     for folder, digest in packs:
         record = inspect(Path(folder))
         require(_digest(record) == digest, f"所选能力的摘要不符 {folder}")
-        records.append(record)
+        resources.append((Path(folder) / "payload", record))
+        entries.append(prefix(record) + KINDS[record["kind"]][1])
+    records = [record for _, record in resources]
     expected = selected(records, inputs)
-    for (folder, _), record in zip(packs, records):
-        copy_files(Path(folder) / "payload", root / prefix(record), record["files"])
+    for source, record in resources:
+        copy_files(source, root / prefix(record), record["files"])
     require(manifest(root) == expected, "能力副本不符")
-    entries = [prefix(r) + KINDS[r["kind"]][1] for r in records]
-    templates["author"] += ("\nAuthor resources for this task: " + ", ".join(entries)
-                            + ". Keep studies separate. The clean build has no author resources.")
+    if entries:
+        templates["author"] += "\nAuthor resources for this task: " + ", ".join(entries) + "."
+    templates["author"] += " Keep studies separate. The clean build has no author resources."
     return records
 
 
