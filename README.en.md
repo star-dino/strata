@@ -275,6 +275,14 @@ bash tests/run_tests.sh tools --real
 
 Run the relevant tests before submitting changes. When reporting a problem, include steps to reproduce it, dependency versions, and error messages with private details removed.
 
+## Gufeng paper style credit
+
+The visual inspiration for [Gufeng on paper](src/strata/styles/gufeng-paper/README.md) comes from [Anime Character Studio](https://github.com/ycwdjb599-hub/anime-character-studio) by [@dycwjb5992363 on X](https://x.com/dycwjb5992363) · [@ycwdjb599-hub on GitHub](https://github.com/ycwdjb599-hub). The Strata team wrote its own guide and Blender workflow. [Style references and scope of credit](src/strata/styles/gufeng-paper/CREDITS.md).
+
 ## License
 
 Copyright © Strata Contributors. Released under the [MIT License](LICENSE).
+
+## Community
+
+[Join the Strata Telegram group](https://t.me/+Uww7nnNUJ-4yNmNl) to share skills, compare results, and ask questions.
