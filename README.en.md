@@ -2,15 +2,19 @@
 
 [简体中文](README.md) · **English**
 
-**Strata is a local toolkit for coordinating AI agents, independent reviews, and reproducible builds.**
+**Strata is a lightweight local toolkit for testing what AI skills, prompts, and tools add to a workflow.**
 
-You define the goal and the deliverables. Strata uses Codex CLI to assign production and review to separate sessions. It keeps the inputs, outputs, and verification records for each version so you can see what a revision fixed and which details are worth preserving.
+Would a hand-traced jawline improve a character’s profile? Would the face still look right from the front? We want you to see what changed, which model and task were tested, and what the change cost before you adopt a skill.
 
-**The first supported workflow creates character stills in Blender.** Supply a base mesh, reference images, and a visual brief to produce a still image, an editable Blender scene, and a script that rebuilds it. Each run supports an initial draft and up to two rounds of revisions. Bring your own character assets.
+**Available today · Blender character stills**
 
-Strata is experimental. CLI messages and review reports are currently in Chinese.
+Bring a base mesh, reference images, and a visual brief. Strata uses separate Codex CLI sessions for production and review. You get a still, an editable scene, and a build script. Compare consecutive versions in a blind review or rebuild the scene from source in a clean directory. Each run supports a draft and up to two revisions.
 
-[Blender workflow](#blender-workflow) · [Quick start](#quick-start) · [Results](#results) · [Configuration](#configuration) · [Other applications](#other-applications) · [Repository layout](#repository-layout) · [FAQ](#faq) · [Development and testing](#development-and-testing) · [MIT license](LICENSE)
+**In development · Reproducible skill evaluations**
+
+Blender is our first case study. We aim to keep the core small, let official and community authors maintain their own skills, and tie verification to specific versions. The project is experimental. A community catalog and automatic model recommendations are not yet available. CLI messages and reports are in Chinese.
+
+[Quick start](#quick-start) · [Results](#results) · [Configuration](#configuration) · [Testing a skill](#testing-a-skill) · [Project direction (中文)](docs/direction.md) · [Contributing (中文)](CONTRIBUTING.md) · [Development and testing](#development-and-testing) · [MIT license](LICENSE)
 
 ## Blender workflow
 
@@ -172,25 +176,22 @@ Strata resolves each setting in descending order of priority — **command-line 
 | Scope | Example or command | Settings |
 | --- | --- | --- |
 | Machine | [machine.example.toml](configs/machine.example.toml) | Blender and Codex paths, shared GPU lock, default model, and reasoning effort |
-| Project | [project.example.toml](configs/project.example.toml) | Brief, base mesh, reference directory, dimensions, time limits, model, and reasoning effort |
+| Project | [project.example.toml](configs/project.example.toml) | Brief, base mesh, references, dimensions, reproduction tolerance, time limits, model, and reasoning effort |
 | Run | `./strata prepare --help` | Override the settings above or select a different machine configuration with `--machine` |
 
 The default machine configuration path is `${XDG_CONFIG_HOME:-$HOME/.config}/strata/machine.toml`. Project settings go in `$PROJECT/project.toml`. Specify a model ID explicitly. Reasoning effort defaults to `high`. The author has 1–60 minutes per round and each reviewer has 1–20 minutes. Both limits default to the maximum.
 
 Only the machine configuration and command line can set host executable paths and the shared lock. If you customize the lock and run the [Blender tools](src/strata/tools/README.md) manually, set `STRATA_GPU_LOCK` to the same path.
 
-## Other applications
+## Testing a skill
 
-`./strata init` creates general project templates. The remaining commands currently expect a Blender still-image project with a base mesh and reference images. They check for `scene.blend`, `render.png`, and `src/build.py`. The examples below are possible extensions. Each would require code changes.
+**A revision tells you what changed. To measure a skill’s contribution, also test the task without it.** A revision starts with the previous work and feedback, so it cannot serve as an independent control.
 
-The same approach can carry over to other domains. Separate production from review, keep evidence for each version, and reproduce the result in an independent environment. Start by defining what the author must deliver and how a reviewer can verify it.
+1. Choose one intended improvement and one strength to preserve. For example, check the jawline in profile and the expression from the front.
+2. Prepare separate baseline and candidate runs. Hold inputs, model, reasoning effort, and budgets constant except for the single variable under test.
+3. Report blind preferences, rebuild results, time spent, and failed attempts separately. Inconclusive results and regressions are useful too.
 
-| Area | Possible deliverables | Example of independent verification |
-| --- | --- | --- |
-| 3D modeling | Editable model, materials, and exported asset | Import the asset into an empty scene and check scale, normals, and material references. |
-| Animation and video | Animated scene or editing project and final video | Check frame rate, duration, and motion continuity. Render a selected sequence again. |
-| Games | Source project, playable build, and recorded inputs | Build from source, replay the same inputs, and check key game states and win or loss conditions. |
-| Backend services | Service code, API contract, and database migrations | Apply migrations to a temporary database, call the API, and check both responses and stored data. |
+The CLI compares consecutive versions within a run. For comparisons across runs, arrange the blind review separately and keep the label mapping private. See the [contribution guide](CONTRIBUTING.md) and [project direction](docs/direction.md) in Chinese.
 
 ## Repository layout
 
@@ -198,6 +199,8 @@ The same approach can carry over to other domains. Separate production from revi
 strata/
 ├── strata                       # Command-line entry point
 ├── configs/                     # Example machine and project TOML files
+├── docs/direction.md            # Project direction and maintenance plans
+├── CONTRIBUTING.md              # Contribution and experiment guidelines
 ├── src/
 │   ├── cli.py                   # Project creation and command routing
 │   ├── run.py                   # Workflow dependencies and startup
