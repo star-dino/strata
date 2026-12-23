@@ -138,7 +138,7 @@ PAPER="$WORK/run-paper"
 
 ### 按需给作者增加材料
 
-作者可以单独拿到工具、技能和经验说明。默认不附加。先在仓库、项目参考目录和工单外准备一个可信来源，逐项核准文件内容、用途及发放权。下面的例子给下一份工单加一张用光提示卡。
+可以用 `--capability` 给作者添加能力包。按入口文件和用途选择工具（`tool`）、指南（`guide`）或 Skill（`skill`）。三种包都按需加载。内置的古风画纸通过 `--style gufeng-paper` 选择，按指南发放。先在仓库、项目参考目录和工单外准备一个可信来源，逐项核准文件内容、用途及发放权。下面的例子给下一份工单加一张用光提示卡。
 
 ```bash
 mkdir -p "$WORK/lighting"
@@ -153,7 +153,7 @@ NEXT="$WORK/run-light"
 ./strata capability list "$WORK/catalog" --for-run "$NEXT"
 ```
 
-- `tool` 和 `guide` 以 `README.md` 为入口，放入作者的 `tools/capabilities/名称/`。说明包只收 Markdown 和 PNG、JPEG。工具和 `skill` 可另含 Python、JSON、YAML。技能用 `SKILL.md`，放入 `.agents/skills/名称/`。逐个重复 `--file` 列出依赖，不递归带入旁支文件。打包程序不执行这些代码。
+- `tool` 和 `guide` 以 `README.md` 为入口，放入作者的 `tools/capabilities/名称/`。说明包只收 Markdown 和 PNG、JPEG。工具和 `skill` 可另含 Python、JSON、YAML。Skill 包用 `SKILL.md`，放入 `.agents/skills/名称/`。逐个重复 `--file` 列出依赖，不递归带入旁支文件。打包程序不执行这些代码。
 - 专用工具可以在打包时重复给出 `--bind`，例如 `--bind assets/base.blend 底模的SHA256` 和 `--bind ref/002.jpg 原设的SHA256`。用工单中归一后的名字和文件摘要。输入缺失或内容不符就无法建单。列表中的 `mismatches` 只反映这些绑定，适用题材和风格需要选包人判断。`selected` 表示该工单选过完全相同的清单。多个包逐个重复 `--capability 目录 清单摘要`，同一工单内名称唯一。
 - 建单后按冻结副本发放，返修继续使用同一组材料。选用理由保留在工单记录里。材料目录不加入盲审、工程审核、干净重建或作品快照。作者输出的内容另行检查，所需的独立重建源码应放入 `src/`。不要把私有材料写进公开需求或交付文件。摘要只能核对内容，不能证明来源可信或确认许可。
 - 初稿快照完成后，运行 `./strata capability report "$NEXT" v0` 核对实际发放和终次作者公开命令中提到的路径。若发生重试或恢复，`prior_attempt` 单列第一次的状态与命令线索。每组行号指向各自的 `run.events.jsonl`。命令中没有路径时仍可能用过该包，命令成功也不足以判定采纳和改善。复核请看工具产物、改动前后的源码和同条件复测。
