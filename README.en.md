@@ -14,7 +14,7 @@ Bring reference images and a visual brief. Supply a base mesh or start from scra
 
 Blender is our first case study. We aim to keep the core small, let official and community authors maintain their own skills, and tie verification to specific versions. The project is experimental. A community catalog and automatic model recommendations are not yet available. CLI messages and reports are in Chinese.
 
-[Quick start](#quick-start) · [Compatibility](#versions-and-compatibility) · [Results](#results) · [Configuration](#configuration) · [Testing a skill](#testing-a-skill) · [Project direction (中文)](docs/direction.md) · [Contributing (中文)](CONTRIBUTING.md) · [Development and testing](#development-and-testing) · [MIT license](LICENSE)
+[Quick start](#quick-start) · [Compatibility](#versions-and-compatibility) · [Results](#results) · [Configuration](#configuration) · [Testing a skill](#testing-a-skill) · [Advanced workflows (中文)](docs/workflows.md) · [Project direction (中文)](docs/direction.md) · [Contributing (中文)](CONTRIBUTING.md) · [Development and testing](#development-and-testing) · [MIT license](LICENSE)
 
 ## Blender workflow
 
@@ -58,7 +58,7 @@ If you linked `strata` into your PATH, run `strata root` from any directory. It 
 - Keep the complete native Linux Blender distribution in its own directory. Codex CLI needs a compatible Linux x64 runtime layout with `bin/codex` and `codex-path/rg`. Online runs require a signed-in account with access to the model.
 - GPU mounts currently target WSL. Before using CUDA, check that Cycles lists the device below.
 
-New runs record [LayerFS author history](README.md#layerfs-作者历史新工单默认开启) by default. Install the Linux x64 CLI and matching daemon, FUSE 3, and `ip`, or pass `--no-layerfs` to `prepare` to skip per-step history. Sessions and event logs are still retained.
+New runs record [LayerFS author history](docs/workflows.md#layerfs-作者历史) by default. Install the Linux x64 CLI and matching daemon, FUSE 3, and `ip`, or pass `--no-layerfs` to `prepare` to skip per-step history. Sessions and event logs are still retained.
 
 > [!WARNING]
 > Use a trusted, dedicated environment. Strata uses private mounts to control which files each role can see. Online Codex sessions run with `danger-full-access`, have network access, and can read the read-only mount of `auth.json`. Use trusted code and meshes, and only supply assets you have permission to share with the model service.
@@ -97,7 +97,7 @@ Keep the hairstyle silhouette and outfit colors from the references. Make both e
 BRIEF
 ```
 
-- **Base mesh** — Supply a self-contained GLB or binary FBX file. For FBX, update the `base` path in `project.toml` to match.
+- **Starting point** — Use a self-contained GLB, binary FBX, or trusted, self-contained Blender scene. Zstandard-compressed `.blend` files require Python 3.14 or later. Match the `base` path in `project.toml` to the file. To start from scratch, skip copying the mesh, remove `base`, and pass `--from-scratch` to `prepare`.
 - **References** — Supply at least one JPEG or PNG image. PNGs must use at most 8 bits per channel. Rotate each image to its intended display orientation before importing it.
 - **Brief** — Describe the image you want. Omit author identities, model names, host paths, and previous review comments.
 - **Dimensions** — The example uses 1440 × 1800 pixels. Edit the `[render]` section of `project.toml` to change the size.
@@ -111,6 +111,7 @@ Replace `your-model-id` with a model ID available to your account. None of the s
 ```bash
 ./strata prepare "$PROJECT" "$RUN" --blender "$BLENDER_BIN" --codex "$CODEX_BIN" --model your-model-id
 ./strata status "$RUN"
+./strata draft "$RUN" --dry-run
 ```
 
 The `prepare` command saves the inputs and effective settings for this run. If you change the project settings, run `prepare` again with a new directory such as `$WORK/run-002`. Existing runs keep their original settings.

@@ -15,7 +15,9 @@ RUNTIME = ("strata", "src/cli.py", "src/run.py", *(
     """.split()
 ))
 EXTRAS = """
-LICENSE AGENTS.md CONTRIBUTING.md README.md README.en.md docs/creative-review.md docs/compatibility.md docs/direction.md configs/machine.example.toml configs/project.example.toml
+LICENSE AGENTS.md CONTRIBUTING.md README.md README.en.md
+docs/creative-review.md docs/compatibility.md docs/direction.md docs/workflows.md
+configs/machine.example.toml configs/project.example.toml
 src/strata/styles/gufeng-paper/README.md src/strata/styles/gufeng-paper/CREDITS.md
 tests/run_tests.sh tests/test_dispatch.py tests/test_dispatch_pack.py tests/test_dispatch_views.py tests/test_isolation.py tests/test_isolation_controller.py
 tests/test_pipeline.py tests/test_pipeline_capabilities.py tests/test_pipeline_pins.py tests/test_pipeline_view_render.py
