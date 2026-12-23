@@ -8,13 +8,13 @@
 
 **当前可用 · Blender 角色静帧**
 
-提供底模、参考图和画面需求。Strata 通过 Codex CLI 分开制作与审核，交付一张静帧、可编辑场景和重建脚本。你可以查看相邻两版的匿名比较报告，也可以在干净目录中从源码重建场景。每个工单支持初稿和最多两轮返修。请自备角色素材。
+提供参考图和画面需求，选择从零建模或提供底模。Strata 通过 Codex CLI 分开制作与审核，交付一张静帧、可编辑场景和重建脚本。你可以查看相邻两版的匿名比较报告，也可以在干净目录中从源码重建场景。每个工单支持初稿和最多两轮返修。请自备角色素材。
 
 **正在探索 · 可复验的能力库**
 
 我们先用 Blender 验证整套流程。通用核心保持精简，领域工具按需引入。计划由官方和社区作者分别维护各自的能力，复验结论绑定具体版本。当前版本仍在实验中，尚未提供社区目录或自动模型推荐。命令行和审核报告使用中文。
 
-[快速开始](#快速开始) · [版本与适配](#版本与适配) · [查看结果](#查看结果) · [配置](#配置) · [怎样验证一项能力](#怎样验证一项能力) · [项目方向](docs/direction.md) · [参与贡献](CONTRIBUTING.md) · [开发与测试](#开发与测试) · [MIT 许可](LICENSE)
+[快速开始](#快速开始) · [版本与适配](#版本与适配) · [查看结果](#查看结果) · [看稿与返修](docs/creative-review.md) · [可选工作流](#可选工作流) · [配置](#配置) · [怎样验证一项能力](#怎样验证一项能力) · [项目方向](docs/direction.md) · [参与贡献](CONTRIBUTING.md) · [开发与测试](#开发与测试) · [MIT 许可](LICENSE)
 
 ## 静帧工作流
 
@@ -27,6 +27,20 @@
 | 返修 | 新会话根据反馈修改场景。除视觉和工程审核外，Strata 还会将相邻两版随机标为 A、B，交给独立会话比较 | 哪些细节改善了，哪些细节在修改中丢失了 |
 
 例如，调整刘海可能让眼睛更清晰，也可能削弱发丝的层次。返修后的对比报告会记录两个方向的得失。审核完成后，Strata 才把 A、B 标签对应回实际版本。
+
+## 如何接手已有工作
+
+先用 `./strata root` 和 `./strata base` 核对入口与代码版本。已有工单先运行 `./strata status "$RUN"`。保留工单原目录与原始事件流，跨机器时另行核对工具和素材。
+
+| 手里有什么 | 下一步 |
+| --- | --- |
+| 只有需求和参考图 | [快速开始](#快速开始)，按需选底模或 `--from-scratch` |
+| 希望保留古风动画的淡彩和线条 | 建单时用 [`--style gufeng-paper`](docs/workflows.md#选择画纸风格)，可从零建模或沿用底模 |
+| 已选定整份底模或自包含的场景 | [按名接续指定底模](docs/workflows.md#按名接续指定底模)，建新工单时用 `--pinned-base` |
+| 原底模和一份能重建造型的脚本 | 在原底模上[从阶段源码开始初稿](docs/workflows.md#从阶段源码开始初稿)，避免对成品重复施加脚本中的修改 |
+| 只喜欢旧稿的某个局部 | [记录人评](docs/workflows.md#作品资料库)，把核准的局部图和适用范围作为[作者材料](docs/workflows.md#按需给作者增加材料)。保留原审核结论 |
+| 已有正式交付 | [独立复现](#独立复现)或 `review`。有裁决后按[返修流程](#返修与版本对比)处理 |
+| 制作中断，已有部分源码 | 先看[中断恢复条件](#常见问题)，也可以[保存阶段快照](docs/workflows.md#阶段快照)留作本地研究 |
 
 ## 快速开始
 
@@ -54,12 +68,15 @@ bash tests/run_tests.sh core
 
 **当前静帧流程的运行条件**
 
+- 新工单默认启用 [LayerFS 作者历史](docs/workflows.md#layerfs-作者历史)，需要完整的 Linux x64 安装、FUSE 3 和 `ip`。不需要逐步历史时，给 `prepare` 加 `--no-layerfs`。事件流和独立会话仍会保留。
 - Linux x86_64、root 权限、私有挂载、PID 与网络命名空间，以及 Bash、`unshare`、`setpriv`、`flock`。Python 3.11 及以上，uv 按脚本声明准备依赖，首次运行可能需要联网。
 - 保留原生 Linux Blender 的完整独立安装目录。Codex CLI 需要兼容的 Linux x64 运行时布局（`bin/codex` 和 `codex-path/rg`）。在线派发还需要登录并有权使用所选模型。
 - 当前 GPU 挂载针对 WSL。使用 CUDA 前，先在下面的设备检查中确认 Cycles 能看到设备。
 
 > [!WARNING]
 > 请在可信的专用环境中运行。Strata 用私有挂载控制各角色能看到的文件。在线 Codex 会话以 `danger-full-access` 运行，可以联网，也可以读取只读挂载的 `auth.json`。请只使用可信的代码、底模和获准提供给模型服务的素材。
+
+Blender 及其转发器、Codex 和 Python 都要使用独立、可信的安装目录。相应角色会看到整个挂载目录。请勿在其中存放项目、工单、参考图或其他私有文件。建单时检查 Blender 所在目录与项目输入的关系，实派前还会核对工作副本和登录文件与挂载目录是否重叠。检查无法识别工具目录中另存的资料。
 
 下面按 PATH 查找程序。若未加入 PATH，直接把变量设为所选可执行文件的绝对路径。后面的建单命令会显式传入这两个值。
 
@@ -95,7 +112,8 @@ cat > "$PROJECT/brief.md" <<'BRIEF'
 BRIEF
 ```
 
-- **底模**支持独立的 GLB 或二进制 FBX。使用 FBX 时，同步修改 `project.toml` 中的 `base` 路径。
+- **底模**支持独立的 GLB、二进制 FBX 或可信、自包含的 Blender 场景（.blend，Zstandard 压缩时需 Python 3.14+）。先核对场景内嵌文字、脚本和资源的分发范围。使用 FBX 时，同步修改 `project.toml` 中的 `base` 路径。
+- **从零建模**时跳过底模复制，移除 `project.toml` 中的 `base`，并在下一步的 `prepare` 命令后追加 `--from-scratch`。
 - **参考图**至少一张，可放多张 JPEG 或 8 位及以下的 PNG。请先将图片旋转到正确的显示方向。
 - **需求**只写画面目标。请勿写入作者身份、模型名、宿主路径或历史审核意见。
 - **尺寸**在示例配置中为 1440 × 1800 像素，可修改 `project.toml` 的 `[render]` 部分。
@@ -109,9 +127,16 @@ BRIEF
 ```bash
 ./strata prepare "$PROJECT" "$RUN" --blender "$BLENDER_BIN" --codex "$CODEX_BIN" --model your-model-id
 ./strata status "$RUN"
+./strata draft "$RUN" --dry-run
 ```
 
-`prepare` 会保存本次输入和有效配置。修改项目设置后，使用新的工单目录（如 `$WORK/run-002`）再次运行 `prepare`。已有工单继续使用准备时的设置。
+`prepare` 冻结本次输入和有效配置。修改设置后另建工单。作者专属的附加交付说明可用 `--delivery "$WORK/delivery.md"` 提供。作者另交的附图由项目方另存、另审。需要独立机位时请在建单时[指定角度](docs/workflows.md#让视觉审核看到其他角度)。
+
+`draft` 和 `repair` 的 `--dry-run` 只用于尚未分配的新版本。预览显示模型、基座摘要、起点、作者可见文件及校验值、工程参考图和审核角度。先读 `review_goal`，这里显示审核员会收到的画面目标和历次需求变更。再看 `author_files` 和 `author_marker`，它们只核对文件。预览含需求原文，请留在本机。
+
+做对照时先比对 `brief_sha256` 和 `delivery_sha256`。它们记录初始需求文件和附加交付说明的原始字节，换行或首尾空格不同也能区分。未提供附加说明或旧工单缺少摘要时，对应字段为 `null`。返修新增的要求另见 `review_goal`。
+
+预览不创建版本、工作区或计时记录，不派发模型。正式执行时还会核对登录、隔离环境和实际挂载。
 
 ### 4. 制作并审核初稿
 
@@ -140,7 +165,9 @@ run-001/
     │   ├── render.png          # 交付图
     │   ├── scene.blend         # 可编辑场景
     │   └── src/build.py        # 构建入口，同目录可含其他 Python 和 JSON 文件
+    ├── seed/                   # v0 从阶段起步时留存的作者起点
     ├── author/                 # 制作记录
+    ├── handoff/HANDOFF.md      # 可选，仅供后继作者使用
     ├── visual/                 # 视觉盲审记录
     ├── engineering/package/    # 几何报告、复渲图、重建图和差异数据
     ├── result.md               # 审核摘要
@@ -155,15 +182,32 @@ run-001/
 
 ### 返修与版本对比
 
+委托人看稿后，按意见的用途选择入口。
+
+| 想做什么 | 使用方式 | 谁会收到 |
+| --- | --- | --- |
+| 记录选稿理由或实际采用的部分 | [`library note`](docs/workflows.md#作品资料库) | 只存入本地资料库 |
+| 告诉作者哪里显得不自然、希望保住哪些优点 | `repair --author-note "$WORK/feedback.md"` | 仅本轮返修作者 |
+| 改变验收标准，例如要求画面包含完整的双手 | `repair --change "$WORK/change.md"` | 本轮及后续作者和审核员 |
+
 如果初稿的结论是 `revise`，运行以下命令。第二轮返修将 `--from v0` 改为 `--from v1`，审核目标改为 `v2`。
 
 ```bash
+./strata repair "$RUN" --from v0 --dry-run
 ./strata repair "$RUN" --from v0
 ./strata review "$RUN" v1
 cat "$RUN/v1/result.md"
 ```
 
-返修版额外生成 `compare/`。可在 `decision.json` 的 `losses` 中查看两版各自损失的细节。已通过的版本若要继续修改，需在 `repair` 命令后追加 `--change "$WORK/change.md"`，文件中只写新的画面要求。
+如需补充反馈，在预览和正式派发的两条 `repair` 命令中使用相同的参数和文件。`--author-note` 和 `--change` 可同时使用。预览的 `review_goal` 显示实际送审的要求，`author_note_sha256` 只显示作者反馈的文本摘要。详见[看稿与返修示例](docs/creative-review.md)。
+
+已通过的版本若要继续修改，仍需提供 `--change`。该文件只写新的画面要求，请勿粘贴人评、返修意见、作者交接、工作日志或选择理由。系统可以拦下同名交接和与已登记私有文件字节相同的副本，改写或摘录的内容仍需人工核对。
+
+返修版额外生成 `compare/`。可在 `decision.json` 的 `losses` 中查看两版各自损失的细节。
+
+作者可在工作区根目录写入非空 UTF-8 文件 `HANDOFF.md`，记录未解决的问题、复验方法和需要保留的细节。交稿时单独封存，摘要写入 `snapshot.json`。返修时从封存件恢复到新工作区根目录，作者可更新或移除。保留原文件会继续传给下一轮。交接不进入交付目录、工程审核包或视觉盲审。不要把交接内容放入随场景交付的 `src/`。
+
+派发前核对清单、隔离预检和实际挂载。交接缺失或摘要不同会停止新派发。临时服务故障后，若工作区在 `studies/` 之外有改动，自动重试会停止。先查 `status` 和原工作区，保留已有证据。旧工单沿用冻结的任务模板，已登记的旧快照不会从现有工作区补录交接。独立实验脚本若绕开 `draft`、`repair` 自行打包，需单独接入交接流程。
 
 ### 独立复现
 
@@ -178,13 +222,27 @@ cat "$WORK/reproduction-v0/package/comparison.json"
 
 新工单在 `prepare` 时冻结 `[render].max_channel_delta`，可用 `--max-channel-delta` 覆盖。范围为 0–255，默认 1，设为 0 要求逐像素一致。审核时，任一复渲图或重建图的任一 RGBA 通道差超过该值，系统会追加 P1 问题并阻止通过。旧工单没有这个字段，复核时保留原规则。
 
+## 可选工作流
+
+按需要选择[进阶操作](docs/workflows.md)。只有明确选择的风格指南和能力包才会交给作者。
+
+| 想做的事 | 对应入口 |
+| --- | --- |
+| 在已确认的造型上继续制作 | [阶段源码与快照](docs/workflows.md#从阶段源码开始初稿) |
+| 试用一份 Skill、标注或工具 | [打包、绑定和核对作者材料](docs/workflows.md#按需给作者增加材料) |
+| 保留淡彩与有轻重的线条 | [古风画纸风格](docs/workflows.md#选择画纸风格) · [风格来源](#古风画纸风格致谢) |
+| 检查斜侧面或背面 | [补充审核视角](docs/workflows.md#让视觉审核看到其他角度) · [工程参考图](docs/workflows.md#指定工程审核参考图) |
+| 查找改动，恢复中间一步 | [LayerFS 作者历史](docs/workflows.md#layerfs-作者历史) · [未交卷复查](docs/workflows.md#未交卷的本地复查) |
+| 保留人评和版本 | [作品资料库](docs/workflows.md#作品资料库) · [看稿与返修](docs/creative-review.md) |
+| 换机器或接手研究 | [冻结基座](docs/workflows.md#跨机器核对基座) · [持久研发主控](docs/workflows.md#持久研发主控) |
+
 ## 配置
 
 同一设置按 **命令行参数 → 项目配置 → 本机配置 → 程序默认值** 的顺序取值。两份 TOML 均可省略。TOML 相对路径从配置文件所在目录解析，命令行相对路径从当前工作目录解析。
 
 | 范围 | 文件或入口 | 可配置内容 |
 | --- | --- | --- |
-| 本机 | [machine.example.toml](configs/machine.example.toml) | Blender、Codex 路径，GPU 共享锁，默认模型与推理强度 |
+| 本机 | [machine.example.toml](configs/machine.example.toml) | Blender、Codex、LayerFS 路径，GPU 共享锁，默认模型与推理强度 |
 | 项目 | [project.example.toml](configs/project.example.toml) | 需求、底模、参考目录、尺寸、复现容差、时间预算、模型与推理强度 |
 | 本次运行 | `./strata prepare --help` | 覆盖上述选项，或通过 `--machine` 指定另一份本机配置 |
 
@@ -216,7 +274,7 @@ cat "$WORK/reproduction-v0/package/comparison.json"
 strata/
 ├── strata                       # 命令行入口
 ├── configs/                     # 本机和项目的 TOML 示例
-├── docs/                        # 项目方向、版本适配与验证方法
+├── docs/                        # 方向、适配、看稿与进阶工作流
 ├── CONTRIBUTING.md              # 贡献及实验要求
 ├── src/
 │   ├── cli.py                   # 建项与命令分发
@@ -224,9 +282,17 @@ strata/
 │   └── strata/
 │       ├── core/                # init 写入项目的通用模板
 │       ├── dispatch/            # CLI 进程、事件记录和盲审材料打包
+│       ├── styles/              # 建单时可单独选择的作者风格指南
 │       ├── tools/               # Blender、几何检测和图像比较工具
 │       ├── settings.py          # 配置解析与参数校验
+│       ├── base.py              # 运行代码摘要和独立副本
+│       ├── checkpoint.py        # 阶段保存、试渲、核验和恢复
 │       ├── casefiles.py         # 工单输入和交付快照
+│       ├── capabilities.py      # 作者材料和使用记录
+│       ├── controller.py        # 独立的研发主控会话
+│       ├── layerfs.py           # 作者历史与分支恢复
+│       ├── review_views.py      # 独立机位补渲和核验
+│       ├── library.py           # 本地作品、人评与原图查找
 │       ├── briefs.py            # 作者与审核员的任务说明
 │       ├── pipeline.py          # 版本流程和命令实现
 │       ├── jobs.py              # 会话派发、计时与中断处理
@@ -250,7 +316,7 @@ strata/
 
 **运行中断后，可以直接重试吗？**
 
-先运行 `./strata status "$RUN"`。如果调度器仍持锁或进程还活着，请等待。仅当确认外部故障终止了首次审核、相关进程已退出且仍在原时限内，才使用 `./strata review "$RUN" v0 --recover-interrupted` 尝试补审一次。请按实际版本替换 `v0`。
+先运行 `./strata status "$RUN"`。如果调度器仍持锁或进程还活着，请等待。仅当确认外部故障终止了首次调度、相关进程已退出且仍在原时限内，才在原 `draft`、`repair` 或 `review` 命令末尾加 `--recover-interrupted` 尝试恢复一次。例如 `./strata draft "$RUN" --recover-interrupted`。从阶段起步的版本已保存起点，恢复时可以省略 `--checkpoint`。恢复沿用原工单和截止时间，保留中断的事件流。新作者会话承接核验过的工作区和草稿，审核则沿用相同材料。已超时、已有终稿或原始记录缺失时无法补发。
 
 **哪些文件适合分享？**
 
@@ -266,9 +332,10 @@ strata/
 bash tests/run_tests.sh core       # 建项与覆盖保护
 bash tests/run_tests.sh tools      # 几何和图像工具
 bash tests/run_tests.sh dispatch   # 模拟派发、事件校验与盲审打包
-bash tests/run_tests.sh pipeline   # 配置及模拟制作、审核和返修
+bash tests/run_tests.sh pipeline   # 配置、模拟制作、审核、返修和作品资料库
 bash tests/run_tests.sh all        # 以上测试和真实隔离测试
 bash tests/run_tests.sh tools --real
+STRATA_TEST_LAYERFS="$(command -v layerfs)" bash tests/run_tests.sh pipeline
 ```
 
 提交改动前请运行相关测试。报告问题时，请提供复现步骤、依赖版本和脱敏后的错误信息。

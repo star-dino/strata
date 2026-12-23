@@ -125,7 +125,8 @@ def session_file(directory, thread):
     return files[0]
 
 
-def command(work, role, blender, args, config=None, *, login=True, session=None):
+def command(work, role, blender, args, config=None, *, login=True, expected_marker=None, gate=None,
+            session=None):
     if not sys.platform.startswith("linux") or os.geteuid() != 0:
         raise ValueError("需要 Linux root 和私有挂载命名空间")
     auth = Path(os.getenv("CODEX_HOME", Path.home() / ".codex")) / "auth.json"
@@ -144,23 +145,31 @@ def command(work, role, blender, args, config=None, *, login=True, session=None)
         raise ValueError("请通过 strata 入口调用专用的 uv 脚本环境")
     cli = runtime(config["codex"] if config else "codex")
     roots = shared_roots(cli)
-    if role in ("author", "engineering"):
+    if role in ("author", "engineering", "controller"):
         roots.append(blender)
     separate_mounts(roots, [work, auth, session])
-    if args[:2] == CODEX[:2] and (not session or "--ephemeral" in args):
+    if args[:2] == CODEX[:2] and role != "controller" and (not session or "--ephemeral" in args):
         raise ValueError("实验派发必须留存独立会话")
+    resume = False
     if session is not None:
-        separate_mounts([session], [work, auth.parent, REPO])
-        if session.resolve() != session.absolute():
+        separate_mounts([session], [work, auth.parent, REPO, gate])
+        if role == "controller" or session.resolve() != session.absolute():
             raise ValueError("会话挂载目录无效")
         if role in ("visual", "compare") and not (session.parent == Path("/tmp")
                                                   and session.name.startswith("strata-")):
             raise ValueError("盲审会话必须使用匿名暂存目录")
+        if args[:2] == CODEX[:2] and args[-3:-2] == ["resume"]:
+            session_file(session, args[-2])
+            resume = True
+    if gate and role != "author":
+        raise ValueError("逐工具快照只支持独立作者")
     return list(map(str, [
         "env", "-i", "PATH=/usr/bin:/usr/sbin", "LANG=C.UTF-8",
+        *([f"STRATA_GATE={gate}"] if gate else []),
         *([f"STRATA_SESSION={session}"] if session else []),
+        *(["STRATA_RESUME=1"] if resume else []),
         f"STRATA_HOST_MNT={os.readlink('/proc/self/ns/mnt')}",
-        f"STRATA_HOST_LOCK={lock}",
+        f"STRATA_HOST_LOCK={lock}", f"STRATA_EXPECTED={expected_marker or ''}",
         "setpriv", "--pdeathsig", "KILL",
         *NAMESPACE, *([] if login else ["--net"]), "bash", ROOT / "sandbox.sh",
         work, role, blender, cli, sys.base_prefix, packages, binary("uv"),
@@ -186,7 +195,7 @@ def probe(work, role, blender, config=None, *, login=True):
     marker = "STRATA_ISOLATED " + expected
     if result.returncode or marker not in result.stderr.splitlines():
         raise ValueError(f"隔离自检失败 {result.returncode} {result.stderr} {result.stdout}")
-    if role in ("author", "engineering"):
+    if role in ("author", "engineering", "controller"):
         st = lock_path(config).stat()
         if f"{st.st_dev}:{st.st_ino}" not in result.stdout.splitlines():
             raise ValueError("未共享宿主 GPU 锁")

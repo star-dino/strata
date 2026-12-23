@@ -8,13 +8,13 @@ Would a hand-traced jawline improve a character’s profile? Would the face stil
 
 **Available today · Blender character stills**
 
-Bring a base mesh, reference images, and a visual brief. Strata uses separate Codex CLI sessions for production and review. You get a still, an editable scene, and a build script. Compare consecutive versions in a blind review or rebuild the scene from source in a clean directory. Each run supports a draft and up to two revisions.
+Bring reference images and a visual brief. Supply a base mesh or start from scratch. Strata uses separate Codex CLI sessions for production and review. You get a still, an editable scene, and a build script. Compare consecutive versions in a blind review or rebuild the scene from source in a clean directory. Each run supports a draft and up to two revisions.
 
 **In development · Reproducible skill evaluations**
 
 Blender is our first case study. We aim to keep the core small, let official and community authors maintain their own skills, and tie verification to specific versions. The project is experimental. A community catalog and automatic model recommendations are not yet available. CLI messages and reports are in Chinese.
 
-[Quick start](#quick-start) · [Compatibility](#versions-and-compatibility) · [Results](#results) · [Configuration](#configuration) · [Testing a skill](#testing-a-skill) · [Project direction (中文)](docs/direction.md) · [Contributing (中文)](CONTRIBUTING.md) · [Development and testing](#development-and-testing) · [MIT license](LICENSE)
+[Quick start](#quick-start) · [Compatibility](#versions-and-compatibility) · [Results](#results) · [Configuration](#configuration) · [Testing a skill](#testing-a-skill) · [Advanced workflows (中文)](docs/workflows.md) · [Project direction (中文)](docs/direction.md) · [Contributing (中文)](CONTRIBUTING.md) · [Development and testing](#development-and-testing) · [MIT license](LICENSE)
 
 ## Blender workflow
 
@@ -58,6 +58,8 @@ If you linked `strata` into your PATH, run `strata root` from any directory. It 
 - Keep the complete native Linux Blender distribution in its own directory. Codex CLI needs a compatible Linux x64 runtime layout with `bin/codex` and `codex-path/rg`. Online runs require a signed-in account with access to the model.
 - GPU mounts currently target WSL. Before using CUDA, check that Cycles lists the device below.
 
+New runs record [LayerFS author history](docs/workflows.md#layerfs-作者历史) by default. Install the Linux x64 CLI and matching daemon, FUSE 3, and `ip`, or pass `--no-layerfs` to `prepare` to skip per-step history. Sessions and event logs are still retained.
+
 > [!WARNING]
 > Use a trusted, dedicated environment. Strata uses private mounts to control which files each role can see. Online Codex sessions run with `danger-full-access`, have network access, and can read the read-only mount of `auth.json`. Use trusted code and meshes, and only supply assets you have permission to share with the model service.
 
@@ -95,7 +97,7 @@ Keep the hairstyle silhouette and outfit colors from the references. Make both e
 BRIEF
 ```
 
-- **Base mesh** — Supply a self-contained GLB or binary FBX file. For FBX, update the `base` path in `project.toml` to match.
+- **Starting point** — Use a self-contained GLB, binary FBX, or trusted, self-contained Blender scene. Zstandard-compressed `.blend` files require Python 3.14 or later. Match the `base` path in `project.toml` to the file. To start from scratch, skip copying the mesh, remove `base`, and pass `--from-scratch` to `prepare`.
 - **References** — Supply at least one JPEG or PNG image. PNGs must use at most 8 bits per channel. Rotate each image to its intended display orientation before importing it.
 - **Brief** — Describe the image you want. Omit author identities, model names, host paths, and previous review comments.
 - **Dimensions** — The example uses 1440 × 1800 pixels. Edit the `[render]` section of `project.toml` to change the size.
@@ -109,9 +111,12 @@ Replace `your-model-id` with a model ID available to your account. None of the s
 ```bash
 ./strata prepare "$PROJECT" "$RUN" --blender "$BLENDER_BIN" --codex "$CODEX_BIN" --model your-model-id
 ./strata status "$RUN"
+./strata draft "$RUN" --dry-run
 ```
 
 The `prepare` command saves the inputs and effective settings for this run. If you change the project settings, run `prepare` again with a new directory such as `$WORK/run-002`. Existing runs keep their original settings.
+
+For a Chinese period animation look with ink lines and light washes, add `--style gufeng-paper` to `prepare`. The optional [paper style guide](src/strata/styles/gufeng-paper/README.md) goes to the draft and revision authors only. It works with a base mesh or with `--from-scratch` after removing `base` from the project configuration. No external skill is required. Include the desired visual qualities in the brief if reviewers should assess them. Use `./strata draft "$RUN" --dry-run` to check the guide under `author_files` and the public brief under `review_goal`.
 
 ### 4. Create and review the draft
 
@@ -125,6 +130,8 @@ cat "$RUN/v0/result.md"
 ```
 
 Each attempt, including retries, gets a private session. For the first author attempt, see `$RUN/v0/author/1/run.events.jsonl` for raw events, `status.json` beside it for the thread ID, and `$RUN/v0/author/session-1/sessions/` for session files. Blind reviews use anonymous staging directories until they are archived. Keep the full run private. Resume only an explicitly verified thread and keep other roles’ sessions out of review packages. Old ephemeral sessions cannot be reconstructed from event logs.
+
+The draft and revision previews report `brief_sha256` and `delivery_sha256` for the original file bytes, including whitespace. A missing digest is `null`. Check `review_goal` for later changes.
 
 ## Results
 
@@ -158,12 +165,32 @@ run-001/
 If the draft receives a `revise` decision, run the commands below. For a second revision, change `--from v0` to `--from v1` and review `v2`.
 
 ```bash
+./strata repair "$RUN" --from v0 --dry-run
 ./strata repair "$RUN" --from v0
 ./strata review "$RUN" v1
 cat "$RUN/v1/result.md"
 ```
 
-Each revision also produces a `compare/` directory. The `losses` field in `decision.json` lists details each version lost relative to the other. To revise an accepted version, append `--change "$WORK/change.md"` to the `repair` command. Describe only the new visual requirements in that file.
+Use the same options for the preview and the actual revision. You can combine both of these options.
+
+- `--author-note "$WORK/feedback.md"` sends feedback only to the author of this revision. The preview shows a digest in `author_note_sha256`. The full text stays in the local task and author request records.
+- `--change "$WORK/change.md"` updates the visual requirements for authors and reviewers from this revision onward. Check `review_goal` in the preview. Revising an accepted version still requires an explicit change.
+
+Each revision also produces a `compare/` directory. The `losses` field in `decision.json` lists details each version lost relative to the other.
+
+### Record feedback on an anonymous image
+
+After storing both versions with `library add`, use `library note` to record a viewer's comment locally. For example, suppose A in the `v1` comparison corresponds to `v0`.
+
+```bash
+LIB="$HOME/strata-work/library"
+./strata library add "$LIB" "Portrait" "$RUN/v0"
+./strata library add "$LIB" "Portrait" "$RUN/v1"
+./strata library note "$LIB" "Portrait" v0 'I prefer the expression in A.' \
+  --shown v1 "$RUN/v1/compare/package/A.png"
+```
+
+Use the viewer's actual words and the exact image shown. Labels are randomized for each comparison. The original PNG can be renamed. A screenshot, a re-encoded image, an ambiguous match, or a version mismatch stops the write. Library notes stay local and do not affect review decisions. See the [feedback guide in Chinese](docs/creative-review.md).
 
 ### Reproduce a render
 
@@ -184,7 +211,7 @@ Strata resolves each setting in descending order of priority — **command-line 
 
 | Scope | Example or command | Settings |
 | --- | --- | --- |
-| Machine | [machine.example.toml](configs/machine.example.toml) | Blender and Codex paths, shared GPU lock, default model, and reasoning effort |
+| Machine | [machine.example.toml](configs/machine.example.toml) | Blender, Codex and LayerFS paths, shared GPU lock, default model, and reasoning effort |
 | Project | [project.example.toml](configs/project.example.toml) | Brief, base mesh, references, dimensions, reproduction tolerance, time limits, model, and reasoning effort |
 | Run | `./strata prepare --help` | Override the settings above or select a different machine configuration with `--machine` |
 
@@ -250,7 +277,7 @@ The `init` command only creates a project. Starting a session also requires a va
 
 **Can I retry an interrupted run?**
 
-First run `./strata status "$RUN"`. Wait if the scheduler still holds the lock or the process is alive. If an external failure interrupted the first review attempt, all related processes have exited, and the original time limit has not expired, you can try recovery once with `./strata review "$RUN" v0 --recover-interrupted`. Replace `v0` with the affected version.
+First run `./strata status "$RUN"`. Wait if the scheduler still holds the lock or the process is alive. If an external failure interrupted the first attempt, all related processes have exited and the original deadline has yet to pass, append `--recover-interrupted` to the original `draft`, `repair` or `review` command. This allows one new session with the original deadline and preserves the interrupted stream. Authors resume with the verified working files and studies. Reviewers receive the same package as before. A timeout, a final answer or missing evidence precludes recovery.
 
 **Which files can I share?**
 

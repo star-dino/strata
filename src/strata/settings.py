@@ -6,7 +6,7 @@ import shutil
 import tomllib
 
 MODEL = {"name": "model", "reasoning_effort": "effort"}
-MACHINE = {"tools": {"blender": "blender", "codex": "codex"},
+MACHINE = {"tools": {"blender": "blender", "codex": "codex", "layerfs": "layerfs"},
            "resources": {"gpu_lock": "gpu_lock"}, "model": MODEL}
 PROJECT = {"project": {"brief": "brief", "ref": "ref", "base": "base"},
            "render": {"width": "width", "height": "height", "max_channel_delta": "max_channel_delta"},
@@ -40,13 +40,13 @@ def load(path, fields, *, optional=False):
                     raise ValueError(f"{name} 需要正整数")
             elif not isinstance(raw, str) or not raw.strip():
                 raise ValueError(f"{name} 需要非空文本")
-            elif name in ("brief", "ref", "base", "gpu_lock") or (name in ("codex", "blender") and "/" in raw):
+            elif name in ("brief", "ref", "base", "gpu_lock") or (name in MACHINE["tools"] and "/" in raw):
                 raw = path.absolute().parent / Path(raw).expanduser()
             values[name] = raw
     return values
 
 
-def resolve(args):
+def resolve(args, *, pinned=None):
     home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     machine = args.machine or home / "strata/machine.toml"
     values = {"effort": "high", "author_minutes": 60, "review_minutes": 20,
@@ -57,7 +57,14 @@ def resolve(args):
                 "codex", "blender", "brief", "base", "ref", "max_channel_delta"):
         if getattr(args, key) is not None:
             values[key] = getattr(args, key)
-    for key in ("brief", "ref", "base", "model"):
+    if pinned:
+        values.setdefault("base", Path(pinned["path"]))
+    scratch = getattr(args, "from_scratch", False)
+    if scratch and "base" in values:
+        raise ValueError("--from-scratch 与底模配置冲突")
+    if not scratch and "base" not in values:
+        raise ValueError("请指定 --base 或 --from-scratch")
+    for key in ("brief", "ref", "model"):
         if not values.get(key):
             raise ValueError(f"缺少 --{key} 或对应的配置项")
     model = values["model"]
@@ -80,4 +87,10 @@ def resolve(args):
                "author_seconds": values["author_minutes"] * 60,
                "max_channel_delta": channel_limit(values["max_channel_delta"]),
                "review_seconds": values["review_minutes"] * 60}
-    return values["brief"], values["ref"], values["base"], size, tools["blender"], runtime
+    if not getattr(args, "no_layerfs", False):
+        from .layerfs import release
+        binary = getattr(args, "layerfs", None) or shutil.which(str(values.get("layerfs", "layerfs")))
+        if not binary:
+            raise ValueError("找不到 LayerFS，请用 --layerfs 指定路径，或用 --no-layerfs 关闭本工单作者历史")
+        runtime["layerfs"] = release(binary)
+    return values["brief"], values["ref"], values.get("base"), size, tools["blender"], runtime

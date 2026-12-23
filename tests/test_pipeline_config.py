@@ -13,7 +13,8 @@ class Config(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.root = Path(directory)
-        self.enterContext(patch.dict(os.environ, {"XDG_CONFIG_HOME": directory}))
+        self.enterContext(patch.dict(os.environ, {"XDG_CONFIG_HOME": directory, "PATH": str(self.root / "bin")}))
+        self.binary = self.make_layerfs(self.root)
         self.machine = self.root / "strata/machine.toml"
         self.machine.parent.mkdir()
         for name in ("blender", "codex"):
@@ -47,11 +48,37 @@ review_minutes = 4
             size=None, max_channel_delta=None, author_minutes=None, review_minutes=None, brief=None, ref=None, base=None,
             blender=None, codex=None, gpu_lock=None)
 
+    def make_layerfs(self, root):
+        for name in ("bin/layerfs", "bundle/linux-x86_64/layerfs-daemon"):
+            path = root / name
+            path.parent.mkdir(parents=True)
+            path.touch(mode=0o755)
+        return root / "bin/layerfs"
+
+    def test_layerfs_selection(self):
+        def binary():
+            return settings.resolve(self.args)[-1]["layerfs"]["binary"]
+
+        self.assertEqual(binary(), str(self.binary))
+        self.binary.unlink()
+        with self.assertRaisesRegex(ValueError, "--no-layerfs"):
+            binary()
+        other = self.make_layerfs(self.root / "other")
+        self.machine.write_text(self.machine.read_text().replace("[tools]", '[tools]\nlayerfs = "../other/bin/layerfs"'))
+        self.assertEqual(binary(), str(other))
+        self.args.layerfs = self.make_layerfs(self.root / "cli")
+        self.assertEqual(binary(), str(self.args.layerfs))
+        self.args.layerfs = None
+        other.unlink()
+        self.args.no_layerfs = True
+        self.assertNotIn("layerfs", settings.resolve(self.args)[-1])
+
     def test_precedence_and_relative_paths(self):
         brief, ref, base, size, blender, runtime = settings.resolve(self.args)
         self.assertEqual((brief, ref, base), tuple(self.project / name for name in
                                                   ("brief.md", "pictures", "base.glb")))
         self.assertEqual((size, blender), ("300x400", self.root / "blender"))
+        self.assertEqual(runtime.pop("layerfs")["binary"], str(self.binary))
         self.assertEqual(runtime, dict(model="machine-model", effort="medium",
             max_channel_delta=1, author_seconds=480, review_seconds=240, codex=str(self.root / "codex"),
             gpu_lock=str(self.machine.parent / "shared lock")))
@@ -72,7 +99,7 @@ review_minutes = 4
             settings.resolve(self.args)
 
     def test_project_cannot_supply_host_tools_or_credentials(self):
-        for table in ('[tools]\ncodex = "./other"', '[resources]\ngpu_lock = "file"',
+        for table in ('[tools]\ncodex = "./other"', '[tools]\nlayerfs = "./other"', '[resources]\ngpu_lock = "file"',
                       '[model]\napi_key = "example"', '[render]\nwidth = true'):
             self.config.write_text(table)
             with self.assertRaises(ValueError):
@@ -90,6 +117,19 @@ review_minutes = 4
         self.assertEqual(settings.resolve(self.args)[-1]["max_channel_delta"], 0)
         self.args.max_channel_delta = -1
         with self.assertRaisesRegex(ValueError, "max_channel_delta"):
+            settings.resolve(self.args)
+
+    def test_scratch_conflict(self):
+        self.args.from_scratch = True
+        with self.assertRaisesRegex(ValueError, "冲突"):
+            settings.resolve(self.args)
+        self.config.write_text(self.config.read_text().replace('base = "base.glb"', ''))
+        self.assertIsNone(settings.resolve(self.args)[2])
+        self.args.from_scratch = False
+        with self.assertRaisesRegex(ValueError, "--base"):
+            settings.resolve(self.args)
+        self.args.from_scratch, self.args.base = True, self.root / "mesh"
+        with self.assertRaisesRegex(ValueError, "冲突"):
             settings.resolve(self.args)
 
     def test_invalid_overrides(self):
