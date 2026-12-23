@@ -347,3 +347,7 @@ STRATA_TEST_LAYERFS="$(command -v layerfs)" bash tests/run_tests.sh pipeline
 ## 许可证
 
 Strata 采用 [MIT 许可证](LICENSE)，版权归 Strata Contributors 所有。
+
+## 交流群
+
+[加入 Strata Telegram 交流群](https://t.me/+Uww7nnNUJ-4yNmNl)，分享你的 Skill、复验结果和使用中遇到的问题。
