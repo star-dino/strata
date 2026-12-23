@@ -1,11 +1,12 @@
-# 复制到 ~/.config/strata/machine.toml，工具已在 PATH 时可省略。
+# 本机示例。可复制到 ~/.config/strata/machine.toml，也可为不同安装分别建文件，用 prepare --machine 选择。
+# 在 PATH 中时可直接使用程序名。也可替换为本机可执行文件路径，相对路径从本文件所在目录解析。
 [tools]
-blender = "/opt/blender/blender"
-codex = "codex"
+blender = "blender"
+codex = "codex"  # 选择 Codex CLI 安装。其他执行端需要独立适配。
 
 [resources]
 gpu_lock = "/tmp/base_gpu.lock"
 
 [model]
 # name = "your-model-id"  # 填写账号实际可用的模型，也可在 prepare 时传 --model
-reasoning_effort = "high"
+reasoning_effort = "high"  # 示例值，按所选模型的支持情况调整
