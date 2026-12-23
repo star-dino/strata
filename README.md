@@ -273,6 +273,10 @@ bash tests/run_tests.sh tools --real
 
 提交改动前请运行相关测试。报告问题时，请提供复现步骤、依赖版本和脱敏后的错误信息。
 
+## 古风画纸风格致谢
+
+[古风画纸风格](src/strata/styles/gufeng-paper/README.md)的视觉灵感来自 [@dycwjb5992363（X）](https://x.com/dycwjb5992363) · [@ycwdjb599-hub（GitHub）](https://github.com/ycwdjb599-hub) 的 [Anime Character Studio](https://github.com/ycwdjb599-hub/anime-character-studio)。Strata 团队独立整理风格指南并实现 Blender 流程。[查看风格来源与署名范围](src/strata/styles/gufeng-paper/CREDITS.md)。
+
 ## 许可证
 
 Strata 采用 [MIT 许可证](LICENSE)，版权归 Strata Contributors 所有。
