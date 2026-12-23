@@ -79,17 +79,23 @@ def copy_files(origin, dest, files):
 
 
 def visual_text(path, model=None, *, exclude=()):
+    return _visual_input(path, model, exclude)[0]
+
+
+def _visual_input(path, model, exclude):
+    """同一次读取生成可见文本和原始字节摘要。"""
     require(HANDOFF.casefold() not in (path.name.casefold(), path.resolve().name.casefold()),
             "作者专属交接不能用作公开视觉需求")
     raw = path.read_bytes()
-    require(hashlib.sha256(raw).hexdigest() not in exclude, "作者专属材料不能用作公开视觉需求")
+    digest = hashlib.sha256(raw).hexdigest()
+    require(digest not in exclude, "作者专属材料不能用作公开视觉需求")
     text = raw.decode().replace("\r\n", "\n").replace("\r", "\n").strip()
     named = model and re.search(rf"(?ia)(?<!\w){re.escape(model)}(?!\w)", text)
     require(text and not named and not re.search(
         r"(?ia)(?:/root/|/mnt/|/home/|/Users/|\.events\.jsonl|\.blend\b|\b(?:codex|repair\d*|subject-\w+)\b|"
         r"gpt-\d|https?://|作者身份|作者是|上轮评审|此前审核|上一版|上次审核|返修稿)", text),
         "视觉需求只能写画面目标，请移除身份、路径及历史审核线索")
-    return text
+    return text, digest
 
 
 def engineering_key(refs, index):
@@ -236,7 +242,7 @@ def prepare(project, run, brief, refs, base, size, blender, runtime, *, delivery
             extra["capabilities"] = freeze(packs or (), temp / "author-input", files, templates, style=style)
         private = {h for r in extra.get("capabilities", []) for h in r["files"].values()}
         private.update(extra[k] for k in ("review_camera_sha256", "delivery_sha256") if k in extra)
-        goal = visual_text(brief, runtime["model"], exclude=private)
+        goal, extra["brief_sha256"] = _visual_input(brief, runtime["model"], private)
         if indices:
             selected = [{"key": engineering_key(refs_map, i), "file": f"ref/{i:03d}.png"} for i in indices]
             if len(selected) == 1:

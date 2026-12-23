@@ -130,6 +130,8 @@ cat "$RUN/v0/result.md"
 
 Each attempt, including retries, gets a private session. For the first author attempt, see `$RUN/v0/author/1/run.events.jsonl` for raw events, `status.json` beside it for the thread ID, and `$RUN/v0/author/session-1/sessions/` for session files. Blind reviews use anonymous staging directories until they are archived. Keep the full run private. Resume only an explicitly verified thread and keep other roles’ sessions out of review packages. Old ephemeral sessions cannot be reconstructed from event logs.
 
+The draft and revision previews report `brief_sha256` and `delivery_sha256` for the original file bytes, including whitespace. A missing digest is `null`. Check `review_goal` for later changes.
+
 ## Results
 
 Open `$RUN/v0/snapshot/render.png` to see the image, then read `$RUN/v0/result.md`. For programmatic access, read `decision.json` alongside the report.

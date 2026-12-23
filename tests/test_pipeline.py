@@ -388,6 +388,27 @@ class Trial(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "能力包已变动"):
             cf.load_case(run)
 
+    def test_brief_digest_distinguishes_equal_visual_text(self):
+        brief = self.opts[2]
+        first = cf.sha(brief)
+        other = self.root / "换行"
+        brief.write_bytes(brief.read_bytes() + b"\r\n")
+        cf.prepare(self.opts[0], other, *self.opts[2:])
+        second = cf.load_case(other)
+        self.assertEqual(self.case["goal"], second["goal"])
+        self.assertEqual(self.case["brief_sha256"], first)
+        self.assertEqual(second["brief_sha256"], cf.sha(brief))
+        self.assertNotEqual(first, second["brief_sha256"])
+        brief.unlink()
+        self.assertEqual(self.preview("draft", self.run_dir)["brief_sha256"], first)
+        self.assertEqual(self.preview("draft", other)["brief_sha256"], second["brief_sha256"])
+        # Earlier runs did not record the original bytes. A digest cannot be inferred from goal.
+        del second["brief_sha256"]
+        with redirect_stdout(StringIO()) as output:
+            pipeline.author(other, second, "v0", dry_run=True)
+        self.assertIsNone(json.loads(output.getvalue())["brief_sha256"])
+        self.assertEqual(self.launched, [])
+
     def test_visual_text_preserves_universal_newlines(self):
         brief = self.root / "双行"
         brief.write_bytes(b"Line 1\r\nLine 2\rLine 3\r\n")

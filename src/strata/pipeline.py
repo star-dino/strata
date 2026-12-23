@@ -92,7 +92,8 @@ def _preview(run, case, version, previous, task, files):
         "base_sha256": base.identity(), "prepared_base_sha256": case.get("base_sha256"),
         "from": previous.name if previous else None, "checkpoint": task.get("checkpoint"),
         "model": case["runtime"]["model"], "effort": case["runtime"]["effort"],
-        "layerfs": "layerfs" in case["runtime"], "delivery_sha256": case.get("delivery_sha256"),
+        "layerfs": "layerfs" in case["runtime"],
+        "brief_sha256": case.get("brief_sha256"), "delivery_sha256": case.get("delivery_sha256"),
         **({"author_note_sha256": hashlib.sha256(task["author_note"].encode()).hexdigest()}
            if "author_note" in task else {}),
         "author_files": files, "author_marker": "STRATA_ISOLATED " + isolation.digest_files(files),
