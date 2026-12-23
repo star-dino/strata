@@ -2,19 +2,21 @@
 
 [简体中文](README.md) · **English**
 
-**Strata is a lightweight local toolkit for testing what AI skills, prompts, and tools add to a workflow.**
+**Strata is a lightweight framework for building, testing, and sharing AI agent capabilities.**
 
-Would a hand-traced jawline improve a character’s profile? Would the face still look right from the front? We want you to see what changed, which model and task were tested, and what the change cost before you adopt a skill.
+Would a hand-traced jawline improve a character’s profile? Would the expression still look right from the front? Strata records inputs and deliverables so you can compare results, costs, and regressions with and without a capability.
+
+A **capability** can take the form of a style guide, a measurement tool, a prompt, or a workflow. For example, the [Gufeng paper style guide](src/strata/styles/gufeng-paper/README.md) works on its own. A Skill is one way to package a capability, with `SKILL.md` as its entry point.
 
 **Available today · Blender character stills**
 
 Bring reference images and a visual brief. Supply a base mesh or start from scratch. Strata uses separate Codex CLI sessions for production and review. You get a still, an editable scene, and a build script. Compare consecutive versions in a blind review or rebuild the scene from source in a clean directory. Each run supports a draft and up to two revisions.
 
-**In development · Reproducible skill evaluations**
+**In development · A catalog of tested capabilities**
 
-Blender is our first case study. We aim to keep the core small, let official and community authors maintain their own skills, and tie verification to specific versions. The project is experimental. A community catalog and automatic model recommendations are not yet available. CLI messages and reports are in Chinese.
+Blender is our first case study. We aim to keep the core small, let official and community authors maintain their own capabilities, and tie verification to specific versions. The project is experimental. A community catalog and automatic model recommendations are not yet available. CLI messages and reports are in Chinese.
 
-[Quick start](#quick-start) · [Compatibility](#versions-and-compatibility) · [Results](#results) · [Configuration](#configuration) · [Testing a skill](#testing-a-skill) · [Advanced workflows (中文)](docs/workflows.md) · [Project direction (中文)](docs/direction.md) · [Contributing (中文)](CONTRIBUTING.md) · [Development and testing](#development-and-testing) · [MIT license](LICENSE)
+[Quick start](#quick-start) · [Compatibility](#versions-and-compatibility) · [Results](#results) · [Configuration](#configuration) · [Testing a capability](#testing-a-capability) · [Advanced workflows (中文)](docs/workflows.md) · [Project direction (中文)](docs/direction.md) · [Contributing (中文)](CONTRIBUTING.md) · [Development and testing](#development-and-testing) · [MIT license](LICENSE)
 
 ## Blender workflow
 
@@ -50,7 +52,7 @@ If you linked `strata` into your PATH, run `strata root` from any directory. It 
 | [Blender](https://www.blender.org/download/) | 4.5.9 LTS passed geometry, scene build, and rendering tests. | `[tools].blender` or `--blender` |
 | [Codex CLI](https://github.com/openai/codex) | Current agent harness. Earlier isolation tests used 0.179.0. Version 0.180.0 passed nine offline isolation tests. These checks do not exercise online models. | `[tools].codex` or `--codex` |
 | Antigravity CLI (AGY) | Planned. Dispatch, event handling, and session retention still need an adapter. | No switch yet. `--codex` selects a Codex installation only. |
-| Model and reasoning effort | Availability depends on your account and harness. Evaluate each skill on the relevant model and task. | `[model].name` and `reasoning_effort`, or `--model` and `--effort` |
+| Model and reasoning effort | Availability depends on your account and harness. Evaluate each capability on the relevant model and task. | `[model].name` and `reasoning_effort`, or `--model` and `--effort` |
 
 **Requirements for the current still-image workflow**
 
@@ -227,9 +229,9 @@ Only the machine configuration and command line can set host executable paths an
 
 Preparation records the Blender executable checksum and Codex path. Keep older installations intact. When reporting another version, include the build, checks performed, and what passed or failed. See the [compatibility guide (中文)](docs/compatibility.md).
 
-## Testing a skill
+## Testing a capability
 
-**A revision tells you what changed. To measure a skill’s contribution, also test the task without it.** A revision starts with the previous work and feedback, so it cannot serve as an independent control.
+**To measure a capability’s contribution, run the same task without it.** A revision starts with the previous work and feedback, so it cannot serve as an independent control.
 
 1. Choose one intended improvement and one strength to preserve. For example, check the jawline in profile and the expression from the front.
 2. Prepare separate baseline and candidate runs. Hold inputs, model, reasoning effort, and budgets constant except for the single variable under test.
@@ -312,4 +314,4 @@ Copyright © Strata Contributors. Released under the [MIT License](LICENSE).
 
 ## Community
 
-[Join the Strata Telegram group](https://t.me/+Uww7nnNUJ-4yNmNl) to share skills, compare results, and ask questions.
+[Join the Strata Telegram group](https://t.me/+Uww7nnNUJ-4yNmNl) to share tools and workflows, compare results, and ask questions.

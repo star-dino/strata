@@ -2,9 +2,11 @@
 
 **简体中文** · [English](README.en.md)
 
-**Strata 是一个轻量的 AI 工作流基座，帮助你通过对照实验判断 Skill、提示词和工具包是否值得用。**
+**Strata 是一个轻量、可扩展的 AI Agent 能力开发与验证框架。**
 
-给同一个模型加一份轮廓标注，角色的侧脸会更像参考图吗？正面的神态还能保留吗？Strata 的目标是让你在采用一项能力前，能看到它在什么任务、什么模型和什么版本上带来了哪些改变。
+给同一个模型加一份轮廓标注，角色的侧脸会更像参考图吗？正面的神态还能保留吗？Strata 帮你保留输入和交付物，对照加入一项能力前后的效果、代价与退化。
+
+**能力（Capability）** 可以是一份风格指南、一个测量工具、一套提示词或一套工作流。Skill 是其中一种交付形式，以 `SKILL.md` 为入口。比如，[古风画纸](docs/workflows.md#选择画纸风格)是一份可以独立使用的风格指南。
 
 **当前可用 · Blender 角色静帧**
 
@@ -64,7 +66,7 @@ bash tests/run_tests.sh core
 | [Blender](https://www.blender.org/download/) | 4.5.9 LTS 通过几何检查、场景构建与渲染测试 | `[tools].blender` 或 `--blender` |
 | [Codex CLI](https://github.com/openai/codex) | 当前已接入的执行端（harness）。曾使用 0.179.0 测试隔离，0.180.0 通过 9 项离线隔离测试，未调用在线模型 | `[tools].codex` 或 `--codex` |
 | Antigravity CLI（AGY） | 计划接入，需要单独适配派发、事件和会话留存 | 尚无切换选项，`--codex` 只选择 Codex 安装 |
-| 模型与推理强度 | 依账号和执行端而定。某个 Skill 的收益需按任务和模型分别验证 | `[model].name`、`reasoning_effort` 或 `--model`、`--effort` |
+| 模型与推理强度 | 依账号和执行端而定。一项能力的收益需按任务和模型分别验证 | `[model].name`、`reasoning_effort` 或 `--model`、`--effort` |
 
 **当前静帧流程的运行条件**
 
@@ -229,7 +231,7 @@ cat "$WORK/reproduction-v0/package/comparison.json"
 | 想做的事 | 对应入口 |
 | --- | --- |
 | 在已确认的造型上继续制作 | [阶段源码与快照](docs/workflows.md#从阶段源码开始初稿) |
-| 试用一份 Skill、标注或工具 | [打包、绑定和核对作者材料](docs/workflows.md#按需给作者增加材料) |
+| 给作者添加指南、工具或 Skill | [打包、绑定和核对作者材料](docs/workflows.md#按需给作者增加材料) |
 | 保留淡彩与有轻重的线条 | [古风画纸风格](docs/workflows.md#选择画纸风格) · [风格来源](#古风画纸风格致谢) |
 | 检查斜侧面或背面 | [补充审核视角](docs/workflows.md#让视觉审核看到其他角度) · [工程参考图](docs/workflows.md#指定工程审核参考图) |
 | 查找改动，恢复中间一步 | [LayerFS 作者历史](docs/workflows.md#layerfs-作者历史) · [未交卷复查](docs/workflows.md#未交卷的本地复查) |
@@ -260,7 +262,7 @@ cat "$WORK/reproduction-v0/package/comparison.json"
 
 ## 怎样验证一项能力
 
-**返修比较回答「这一版变好了吗」。验证 Skill 还要回答「拿掉它，结果会怎样」。** 返修作者已看过上一版及反馈，不能直接把两轮结果当作独立对照。
+**要判断一项能力的贡献，先看同一任务拿掉它会怎样。** 返修作者已看过上一版及反馈。相邻版本比较能说明作品改了什么，单独验证一项能力还需要独立对照。
 
 1. 先写下要改善的地方，以及一个不能损失的优点。例如检查侧面轮廓，同时保留正面神态。
 2. 分别准备基线和候选两个独立工单。固定输入、模型、推理强度和预算，只改变要验证的那一项。
@@ -350,4 +352,4 @@ Strata 采用 [MIT 许可证](LICENSE)，版权归 Strata Contributors 所有。
 
 ## 交流群
 
-[加入 Strata Telegram 交流群](https://t.me/+Uww7nnNUJ-4yNmNl)，分享你的 Skill、复验结果和使用中遇到的问题。
+[加入 Strata Telegram 交流群](https://t.me/+Uww7nnNUJ-4yNmNl)，分享你做的工具、工作流和复验结果，也欢迎讨论使用中遇到的问题。
