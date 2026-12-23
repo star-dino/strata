@@ -143,6 +143,7 @@ def main():
     for name in ("brief", "ref", "base", "blender", "machine", "gpu-lock"):
         new.add_argument("--" + name, type=Path)
     new.add_argument("--size", metavar="宽x高")
+    new.add_argument("--max-channel-delta", type=int, help="复渲和重建允许的最大单通道差，0 至 255，默认 1")
     new.add_argument("--codex", help="Codex CLI 的命令名或路径")
     new.add_argument("--model", help="账号可用的模型标识")
     new.add_argument("--effort", choices=settings.EFFORTS)

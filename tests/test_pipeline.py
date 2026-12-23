@@ -61,7 +61,7 @@ class Trial(unittest.TestCase):
         self.opts = (project, self.run_dir, brief, refs, mesh, "30x20", blender)
         self.stdout = redirect_stdout(StringIO())
         self.enterContext(self.stdout)
-        self.opts += (dict(model="test-model", effort="medium", author_seconds=3600, review_seconds=1200,
+        self.opts += (dict(model="test-model", effort="medium", max_channel_delta=1, author_seconds=3600, review_seconds=1200,
                            gpu_lock=str(self.root / "gpu.lock"), codex="codex"),)
         cf.prepare(*self.opts)
         self.case = cf.load_case(self.run_dir)
@@ -177,6 +177,39 @@ class Trial(unittest.TestCase):
         pipeline.author(self.run_dir, self.case, "v2", change)
         self.assertIn("explicit requirement change", (self.run_dir / "v2/author/1/prompt.txt").read_text())
         self.assertEqual(len(self.launched), 8)
+
+    def test_rebuild_mismatch_requires_revision(self):
+        self.draft()
+        reviews.review(self.v0, self.case)
+        pipeline.author(self.run_dir, self.case, "v1")
+
+        def mismatch(work, blender, args, log, *rest):
+            self.native(work, blender, args, log, *rest)
+            if args[-1] == "rebuilt.png":
+                image = Image.new("RGB", (30, 20), (255, 255, 255))
+                image.putpixel((0, 0), (0, 0, 0))
+                image.save(work / "rebuilt.png")
+
+        with patch.object(inspection, "local", mismatch):
+            reviews.review(self.v1, self.case)
+        decision = reviews.verify_decision(self.v1, self.case)
+        self.assertEqual(decision["reproduction"]["rebuilt.png"]["changed_pixels"], 600)
+        self.assertEqual(decision["state"], "revise")
+        self.assertEqual(decision["reports"]["engineering"]["findings"], [])
+        self.assertIn("247", reviews.feedback(decision, False))
+        self.assertIn("超限", (self.v1 / "result.md").read_text())
+
+    def test_reproduction_boundary_and_legacy(self):
+        metrics = {"proof.png": {"max_channel_delta": 1}, "rebuilt.png": {"max_channel_delta": 0}}
+        reports = {"engineering": report("engineering")}
+        self.assertEqual(self.case["runtime"]["max_channel_delta"], 1)
+        for limit, expected in ((None, "accepted"), (1, "accepted"), (0, "revise")):
+            result = reviews.assess(reports, {}, "v0", reproduction=metrics, limit=limit)
+            self.assertEqual(result["state"], expected)
+        self.assertEqual(result["issues"][0]["file"], "proof.png")
+        reports["engineering"]["gaps"] = ["缺证"]
+        result = reviews.assess(reports, {}, "v0", reproduction=metrics, limit=0)
+        self.assertEqual(result["state"], "incomplete")
 
     def test_evidence_loss(self):
         self.draft()

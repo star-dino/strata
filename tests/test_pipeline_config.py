@@ -44,7 +44,7 @@ author_minutes = 8
 review_minutes = 4
 """)
         self.args = argparse.Namespace(project=self.project, machine=None, model=None, effort=None,
-            size=None, author_minutes=None, review_minutes=None, brief=None, ref=None, base=None,
+            size=None, max_channel_delta=None, author_minutes=None, review_minutes=None, brief=None, ref=None, base=None,
             blender=None, codex=None, gpu_lock=None)
 
     def test_precedence_and_relative_paths(self):
@@ -53,7 +53,7 @@ review_minutes = 4
                                                   ("brief.md", "pictures", "base.glb")))
         self.assertEqual((size, blender), ("300x400", self.root / "blender"))
         self.assertEqual(runtime, dict(model="machine-model", effort="medium",
-            author_seconds=480, review_seconds=240, codex=str(self.root / "codex"),
+            max_channel_delta=1, author_seconds=480, review_seconds=240, codex=str(self.root / "codex"),
             gpu_lock=str(self.machine.parent / "shared lock")))
         self.config.write_text(self.config.read_text() + '\n[model]\nname = "project-model"\n')
         self.assertEqual(settings.resolve(self.args)[-1]["model"], "project-model")
@@ -77,6 +77,20 @@ review_minutes = 4
             self.config.write_text(table)
             with self.assertRaises(ValueError):
                 settings.resolve(self.args)
+
+    def test_channel_limit(self):
+        original = self.config.read_text()
+        for value in ("true", "2.5", "-1", "256"):
+            self.config.write_text(original.replace("width =", f"max_channel_delta = {value}\nwidth ="))
+            with self.assertRaisesRegex(ValueError, "max_channel_delta"):
+                settings.resolve(self.args)
+        self.config.write_text(original.replace("width =", "max_channel_delta = 5\nwidth ="))
+        self.assertEqual(settings.resolve(self.args)[-1]["max_channel_delta"], 5)
+        self.args.max_channel_delta = 0
+        self.assertEqual(settings.resolve(self.args)[-1]["max_channel_delta"], 0)
+        self.args.max_channel_delta = -1
+        with self.assertRaisesRegex(ValueError, "max_channel_delta"):
+            settings.resolve(self.args)
 
     def test_invalid_overrides(self):
         for key, value in (("author_minutes", 0), ("author_minutes", 61), ("review_minutes", 21),

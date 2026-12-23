@@ -81,7 +81,7 @@ def validate_report(role, data, files):
     return data
 
 
-def assess(reports, labels, current):
+def assess(reports, labels, current, *, reproduction=None, limit=None):
     issues, losses, keep, gaps = [], [], [], []
     for role, report in reports.items():
         keep.extend(report["keep"])
@@ -94,6 +94,14 @@ def assess(reports, labels, current):
                 if item["version"] != current:
                     continue
             issues.append(item)
+    # 未记录阈值的旧工单沿用当时的裁决规则。
+    if limit is not None:
+        for name in ("proof.png", "rebuilt.png"):
+            delta = reproduction[name]["max_channel_delta"]
+            if delta > limit:
+                issues.append({"role": "engineering", "file": name, "severity": "P1",
+                               "detail": f"Max channel delta {delta}/255 exceeds the allowed {limit}/255.",
+                               "source": "reproduction"})
     major = any(issue["severity"] in ("P0", "P1") for issue in issues)
     return {"state": "incomplete" if gaps else "revise" if major else "accepted",
             "issues": issues, "losses": losses, "keep": keep, "gaps": gaps}
@@ -161,15 +169,18 @@ def collect(version, case):
     # 仅在全部独立报告有效时将别名映射用于判定。
     maps = {role: pictures(version, role, case) for role in roles(version) if role != "engineering"}
     labels = maps["compare"]["labels"] if previous else {}
+    reproduction = read(version / "engineering/package/comparison.json")
+    limit = case["runtime"].get("max_channel_delta")
     return {
+        **({"max_channel_delta": limit} if limit is not None else {}),
         "version": version.name, "snapshot": sha(version / "snapshot.json"),
         "previous": sha(previous / "decision.json") if previous else None,
         "receipts": {role: {k: r[k] for k in ("thread_id", "model_evidence", "elapsed_seconds", "sha256")}
                      for role, r in receipts.items()},
         "threads": threads, "reports": reports, "checks": checks, "packages": packages,
         "mappings": {role: m["sha256"] for role, m in maps.items()},
-        "labels": labels, "reproduction": read(version / "engineering/package/comparison.json"),
-        **assess(reports, labels, version.name),
+        "labels": labels, "reproduction": reproduction,
+        **assess(reports, labels, version.name, reproduction=reproduction, limit=limit),
     }
 
 
@@ -218,6 +229,11 @@ def summary(decision):
     lines += ["", "## 会话与工程证据", ""]
     for role, receipt in decision["receipts"].items():
         lines.append(f"- {role}　{receipt['model_evidence']}，{receipt['elapsed_seconds']:.1f} 秒，`{receipt['thread_id']}`")
+    if "max_channel_delta" in decision:
+        lines.append(f"- 复渲与重建允许的最大通道差 {decision['max_channel_delta']}/255")
+        for issue in decision["issues"]:
+            if issue.get("source") == "reproduction":
+                lines.append(f"- P1　{issue['file']} 通道差超限，需返修")
     for name, stats in decision["reproduction"].items():
         lines.append(f"- {name}　{stats['changed_pixels']} 个像素不同，最大通道差 {stats['max_channel_delta']}/255")
     return "\n".join(lines) + "\n"
