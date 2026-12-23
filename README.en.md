@@ -282,3 +282,7 @@ The visual inspiration for [Gufeng on paper](src/strata/styles/gufeng-paper/READ
 ## License
 
 Copyright © Strata Contributors. Released under the [MIT License](LICENSE).
+
+## Community
+
+[Join the Strata Telegram group](https://t.me/+Uww7nnNUJ-4yNmNl) to share skills, compare results, and ask questions.
