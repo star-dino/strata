@@ -14,7 +14,7 @@ Bring a base mesh, reference images, and a visual brief. Strata uses separate Co
 
 Blender is our first case study. We aim to keep the core small, let official and community authors maintain their own skills, and tie verification to specific versions. The project is experimental. A community catalog and automatic model recommendations are not yet available. CLI messages and reports are in Chinese.
 
-[Quick start](#quick-start) · [Results](#results) · [Configuration](#configuration) · [Testing a skill](#testing-a-skill) · [Project direction (中文)](docs/direction.md) · [Contributing (中文)](CONTRIBUTING.md) · [Development and testing](#development-and-testing) · [MIT license](LICENSE)
+[Quick start](#quick-start) · [Compatibility](#versions-and-compatibility) · [Results](#results) · [Configuration](#configuration) · [Testing a skill](#testing-a-skill) · [Project direction (中文)](docs/direction.md) · [Contributing (中文)](CONTRIBUTING.md) · [Development and testing](#development-and-testing) · [MIT license](LICENSE)
 
 ## Blender workflow
 
@@ -41,24 +41,33 @@ bash tests/run_tests.sh core
 
 If you linked `strata` into your PATH, run `strata root` from any directory. It resolves symlinks and prints the absolute path to the active source tree. Compare it with `./strata root` in the repository to check that both commands use the same code.
 
-The full workflow requires these dependencies.
+#### Versions and compatibility
 
-| Dependency | Requirements |
-| --- | --- |
-| Operating system | Linux x86_64 with root privileges and support for private mount, PID, and network namespaces. Install Bash and utilities including `unshare`, `setpriv`, and `flock`. |
-| Python | 3.11 or later. uv provisions Python, Pillow, and NumPy from the script metadata. The first run may require internet access. |
-| [Blender](https://download.blender.org/release/Blender4.5/) | Extract the native Linux distribution and keep the installation directory intact. The Blender tools were tested with 4.5.9. |
-| [Codex CLI](https://github.com/openai/codex) | Sign in with an account that has access to your chosen model. The isolation tests used 0.179.0 and require a compatible Linux x64 runtime layout. |
+**Try other versions and share your results.** These are examples of checks we ran. Strata does not enforce these Blender or Codex CLI version numbers. Start a new run when switching builds so you can still reproduce the earlier one.
+
+| Component | Test coverage or integration status | How to select it |
+| --- | --- | --- |
+| [Blender](https://www.blender.org/download/) | 4.5.9 LTS passed geometry, scene build, and rendering tests. | `[tools].blender` or `--blender` |
+| [Codex CLI](https://github.com/openai/codex) | Current agent harness. Earlier isolation tests used 0.179.0. Version 0.180.0 passed nine offline isolation tests. These checks do not exercise online models. | `[tools].codex` or `--codex` |
+| Antigravity CLI (AGY) | Planned. Dispatch, event handling, and session retention still need an adapter. | No switch yet. `--codex` selects a Codex installation only. |
+| Model and reasoning effort | Availability depends on your account and harness. Evaluate each skill on the relevant model and task. | `[model].name` and `reasoning_effort`, or `--model` and `--effort` |
+
+**Requirements for the current still-image workflow**
+
+- Linux x86_64 with root privileges, private mount, PID and network namespaces, Bash, `unshare`, `setpriv`, and `flock`. Use Python 3.11 or later. uv provisions the script dependencies and may need internet access on first use.
+- Keep the complete native Linux Blender distribution in its own directory. Codex CLI needs a compatible Linux x64 runtime layout with `bin/codex` and `codex-path/rg`. Online runs require a signed-in account with access to the model.
+- GPU mounts currently target WSL. Before using CUDA, check that Cycles lists the device below.
 
 > [!WARNING]
 > Use a trusted, dedicated environment. Strata uses private mounts to control which files each role can see. Online Codex sessions run with `danger-full-access`, have network access, and can read the read-only mount of `auth.json`. Use trusted code and meshes, and only supply assets you have permission to share with the model service.
 
-Set the path below to your Blender executable. The device check lists available Cycles devices. The current GPU mounts target WSL. Confirm that the device appears before using CUDA.
+The example uses your PATH. If either executable is elsewhere, set its variable to the full path. The preparation command below passes both choices explicitly.
 
 ```bash
-export BLENDER_BIN=/opt/blender/blender
+export BLENDER_BIN="${BLENDER_BIN:-$(command -v blender)}"
+CODEX_BIN="${CODEX_BIN:-$(command -v codex)}"
 bash src/strata/tools/blender.sh doctor
-codex --version
+"$CODEX_BIN" --version
 ```
 
 ### 2. Create a project and add assets
@@ -98,7 +107,7 @@ Choose a project directory that does not yet exist. Keep the `AGENTS.md` and `TO
 Replace `your-model-id` with a model ID available to your account. None of the steps through this point call an online model.
 
 ```bash
-./strata prepare "$PROJECT" "$RUN" --blender "$BLENDER_BIN" --model your-model-id
+./strata prepare "$PROJECT" "$RUN" --blender "$BLENDER_BIN" --codex "$CODEX_BIN" --model your-model-id
 ./strata status "$RUN"
 ```
 
@@ -183,6 +192,14 @@ The default machine configuration path is `${XDG_CONFIG_HOME:-$HOME/.config}/str
 
 Only the machine configuration and command line can set host executable paths and the shared lock. If you customize the lock and run the [Blender tools](src/strata/tools/README.md) manually, set `STRATA_GPU_LOCK` to the same path.
 
+**Keeping multiple installations.** Save a [machine configuration](configs/machine.example.toml) for each environment. Select one with `--machine` when preparing a fresh run. Omit `--blender` and `--codex` here so the configuration file controls the paths.
+
+```bash
+./strata prepare "$PROJECT" "$WORK/run-002" --machine /path/to/alternate.toml --model your-model-id
+```
+
+Preparation records the Blender executable checksum and Codex path. Keep older installations intact. When reporting another version, include the build, checks performed, and what passed or failed. See the [compatibility guide (中文)](docs/compatibility.md).
+
 ## Testing a skill
 
 **A revision tells you what changed. To measure a skill’s contribution, also test the task without it.** A revision starts with the previous work and feedback, so it cannot serve as an independent control.
@@ -199,7 +216,7 @@ The CLI compares consecutive versions within a run. For comparisons across runs,
 strata/
 ├── strata                       # Command-line entry point
 ├── configs/                     # Example machine and project TOML files
-├── docs/direction.md            # Project direction and maintenance plans
+├── docs/                        # Project direction and compatibility checks
 ├── CONTRIBUTING.md              # Contribution and experiment guidelines
 ├── src/
 │   ├── cli.py                   # Project creation and command routing
@@ -245,7 +262,7 @@ If the model service returns no model ID, the records can only confirm which mod
 
 You can keep local development notes in `private/` at the repository root. Git ignores this directory, so back it up separately. Keep projects, assets, and runs outside the repository. To share the source, review the file list with `git ls-tree -r --name-only HEAD`, then export the reviewed commit with `git archive --format=zip --prefix=strata/ -o ../strata.zip HEAD`. Ignore rules do not apply to tracked files.
 
-These tests do not call online models. The `all` suite includes Linux isolation tests. Run the Blender integration tests separately.
+These tests do not call online models. The `all` suite includes Linux isolation tests. Run the Blender integration tests separately with the exported `BLENDER_BIN` or Blender on your PATH.
 
 ```bash
 bash tests/run_tests.sh core       # Project creation and overwrite protection
@@ -253,7 +270,7 @@ bash tests/run_tests.sh tools      # Geometry and image tools
 bash tests/run_tests.sh dispatch   # Mock sessions, event validation, and blind review packages
 bash tests/run_tests.sh pipeline   # Settings and simulated production, review, and revision
 bash tests/run_tests.sh all        # All of the above plus Linux isolation tests
-BLENDER_BIN=/opt/blender/blender bash tests/run_tests.sh tools --real
+bash tests/run_tests.sh tools --real
 ```
 
 Run the relevant tests before submitting changes. When reporting a problem, include steps to reproduce it, dependency versions, and error messages with private details removed.
