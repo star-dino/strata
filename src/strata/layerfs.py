@@ -126,6 +126,7 @@ class Writer:
         self.work = work
         self.stats = {}
         self.files = {}
+        self.last_commit = None
 
     def commit(self, note):
         current = scan(self.work)
@@ -133,12 +134,16 @@ class Writer:
         files = {n: _digest(self.work, n) for n in current}
         deleted = sorted(self.files.keys() - files.keys())
         writes = [(n, current[n][1], h) for n, h in files.items() if self.files.get(n) != h]
-        result = self.send("commit", note=note, writes=writes, deleted=deleted,
-                           sources=[(self.work, n, length) for n, length, _ in writes])
+        # The first step establishes the backend revision, even for an empty tree.
+        if self.last_commit is not None and not writes and not deleted:
+            result = {"commit": self.last_commit, "unchanged": True}
+        else:
+            result = self.send("commit", note=note, writes=writes, deleted=deleted,
+                               sources=[(self.work, n, length) for n, length, _ in writes])
         require(scan(self.work) == current, "提交期间发生并发写入，停止派发")
         require(result.get("commit") and bool(result.get("unchanged")) == (files == self.files),
                 "LayerFS 提交与本地变更不一致")
-        self.stats, self.files = current, files
+        self.stats, self.files, self.last_commit = current, files, result["commit"]
         return {"commit": result["commit"], "unchanged": bool(result.get("unchanged")),
                 "files": files}
 
@@ -254,6 +259,8 @@ def configure(parser):
                             ("merge", "合并到全新分支")):
         action = sub.add_parser(name, help=help_text)
         action.add_argument("history", type=Path, help="作者 history-N 目录")
+        if name == "list":
+            action.add_argument("--changes-only", action="store_true", help="跳过起点和内容未变的步骤，保留原步骤号")
         if name == "restore":
             selection = action.add_mutually_exclusive_group(required=True)
             selection.add_argument("--step", type=int)
@@ -309,6 +316,7 @@ def _admin(args, send, folder, step):
         writer = Writer(send, work)
         with exported(send, folder, args.expected, name) as previous:
             writer.files = manifest(previous)
+            writer.last_commit = args.expected
         current = scan(work)
         require(current, "拒绝以空目录替换分支")
         require(args.allow_delete or writer.files.keys() <= current.keys(),
@@ -338,16 +346,32 @@ def run(args):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         config = read(folder / "release.json")
         steps = manifest(folder / "steps")
+        index = None
         if (folder / "index.json").exists():
-            require(steps == read(folder / "index.json")["steps"], "历史索引已变动")
+            index = read(folder / "index.json")
+            require(steps == index["steps"], "历史索引已变动")
         else:
             require(args.action in {"list", "restore"}, "未封存的历史仅支持查看和恢复")
             print("注意：历史未封存，仅按已有步骤的文件摘要核验。", file=sys.stderr)
         if args.action == "list":
+            revisions = set()
+            changed = unchanged = 0
             for name in sorted(steps):
                 row = read(folder / "steps" / name)
+                revisions.add(row["commit"])
+                seed = row["kind"] == "seed"
+                if not seed:
+                    if row["unchanged"]:
+                        unchanged += 1
+                    else:
+                        changed += 1
+                if args.changes_only and (seed or row["unchanged"]):
+                    continue
                 print(row["step"], row["line"], row["kind"], row["commit"],
                       "未变化" if row["unchanged"] else "已保存")
+            calls = len(index["tools"]) if index is not None else "未封存"
+            print(f"工具记录 {calls}，起点后内容变化 {changed}，未变化 {unchanged}，"
+                  f"不同提交号（含起点）{len(revisions)}", file=sys.stderr)
             return
         step = None
         if getattr(args, "step", None) is not None:

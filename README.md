@@ -416,7 +416,7 @@ NEXT="$WORK/run-light"
 
 已在 Linux x86_64 上用 LayerFS 2.0.0、Codex CLI 0.179.0 测试。需要完整发行目录（含 `bundle/linux-x86_64/layerfs-daemon`）、可用的 FUSE 3、`ip` 和原有隔离权限。Strata 记录两个二进制的摘要。请保留对应版本供恢复使用。
 
-每次作者派发有独立的仓外目录和常驻挂载。作者在原生工作区创作，提示词不变。基座用前置钩子串行安排命令和补丁，收到官方完成事件后核对内容，向挂载传输有变化的文件。异步命令等实际完成才记账。命令失败留下的改动也记录，内容相同则复用提交号。其余工具在索引中关联最近完成的版本。它不记录同一命令内部的每次写入。请避免让脱离命令的后台任务继续写文件。
+每次作者派发有独立的仓外目录和常驻挂载。作者在原生工作区创作，提示词不变。基座用前置钩子串行安排命令和补丁，收到官方完成事件后核对内容，向挂载传输有变化的文件。异步命令等实际完成才记账。命令失败留下的改动也记录，起点始终由后端确认。之后即使文件时间相同也会核对完整内容摘要，内容未变时复用上一步的提交号，保留事件和步骤，不重复请求提交。列表的统计写到标准错误，工具总数还包括不触发快照的工具。其余工具在索引中关联最近完成的版本。它不记录同一命令内部的每次写入。请避免让脱离命令的后台任务继续写文件。
 
 历史包括工作区中的 Python、JSON、Markdown、TXT、Blend、PNG、JPG、JPEG 和 EXR 文件，跳过隐藏文件、缓存及顶层 `tools/`、`ref/`、`assets/`。冻结输入仍在 `$RUN/input`。每次派发的 `prompt.txt`、`request.json`、`run.events.jsonl` 和收据由 Strata 独立保留。历史索引把工具、事件行、版本与这些证据关联。原生交付、交接和盲审包沿用原清单。独立备份仍需保留。
 
@@ -425,6 +425,7 @@ NEXT="$WORK/run-light"
 ./strata draft "$RUN"
 H="$RUN/v0/author/history-1"
 ./strata history list "$H"
+./strata history list "$H" --changes-only   # 跳过起点及未变步骤，保留原步骤号
 # 第 0 步是起点。按列表选择含目标文件的步骤，恢复到全新目录
 ./strata history restore "$H" "$WORK/part" --step 5 --path src/build.py
 ./strata history fork "$H" 5 profile

@@ -1,5 +1,7 @@
 """历史必须遵循作者的真实完成边界，不参与原生交付和盲审。"""
 import argparse
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -71,6 +73,49 @@ class HistoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "摘要"):
             lf.verify(self.history, self.root, self.receipt, {})
 
+    def test_noop_keeps_events_without_backend_commits(self):
+        self.file.unlink()
+        r = self.recorder()
+        # An empty seed must still establish a real backend revision.
+        seed = read(self.history / "steps/000000.json")
+        self.assertEqual(seed["commit"], "1" * 66)
+        with patch.object(r.writer, "send", wraps=r.writer.send) as send:
+            for n, payload in enumerate([None, b"data", b"data", None, None], 1):
+                self.ticket.touch()
+                self.emit(r, "started", str(n))
+                if payload is None:
+                    self.file.unlink(missing_ok=True)
+                else:
+                    self.file.write_bytes(payload)
+                self.emit(r, "completed", str(n), status="failed", exit_code=1)
+            self.assertEqual(send.call_count, 2)
+            self.assertEqual(send.call_args_list[-1].kwargs["deleted"], ["scene.blend"])
+        r.finish()
+        lf.seal(self.history, self.root, self.receipt)
+        self.assertEqual(lf.verify(self.history, self.root, self.receipt, {})["files"], {})
+        self.assertEqual(len(read(self.history / "index.json")["tools"]), 5)
+        for n in (1, 3, 5):
+            step = read(self.history / f"steps/{n:06}.json")
+            prev = read(self.history / f"steps/{n-1:06}.json")
+            self.assertTrue(step["unchanged"])
+            self.assertEqual(step["commit"], prev["commit"])
+            self.assertEqual(step["files"], prev["files"])
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.command("list", "--changes-only")
+        self.assertEqual([line.split()[0] for line in out.getvalue().splitlines()], ["2", "4"])
+        self.assertIn("内容变化 2", err.getvalue())
+        self.assertIn("未变化 3", err.getvalue())
+
+    def test_unchanged_step_still_checks_for_concurrent_writes(self):
+        r = self.recorder()
+        self.ticket.touch()
+        self.emit(r, "started")
+        with patch.object(lf, "scan", side_effect=[r.writer.stats, {}]), self.assertRaisesRegex(ValueError, "并发"):
+            self.emit(r, "completed")
+        self.assertTrue(self.ticket.exists())
+        self.assertFalse((self.history / "steps/000001.json").exists())
+
     def test_patch_reuses_parent_only(self):
         r = self.recorder()
         gate.enter(dict(tool_name="Bash", tool_use_id="p"), self.ticket)
@@ -132,9 +177,15 @@ class HistoryTests(unittest.TestCase):
             self.emit(r, "started")
             (self.work / "new.py").write_text("x")
             self.emit(r, "completed")
+            self.ticket.touch()
+            self.emit(r, "started", "unchanged")
+            self.emit(r, "completed", "unchanged")
         lf.seal(self.history, self.root, self.receipt)
         lf.verify(self.history, self.root, self.receipt, config)
         base = read(self.history / "steps/000001.json")["commit"]
+        self.assertEqual(read(self.history / "steps/000002.json")["commit"], base)
+        self.command("restore", self.root / "same", "--step", 2)
+        self.assertEqual(manifest(self.root / "same"), manifest(self.work))
         partial = self.root / "partial"
         self.command("restore", partial, "--step", 1, "--path", "new.py")
         self.assertEqual(set(manifest(partial)), {"new.py"})
