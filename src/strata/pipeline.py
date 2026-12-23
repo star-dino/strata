@@ -9,7 +9,7 @@ from . import briefs
 from . import dispatch
 from . import jobs
 from . import settings
-from .isolation import REPO
+from .isolation import REPO, session_file
 from .casefiles import (VERSIONS, copy_files, load_case, manifest, prepare, read, require,
                        save, sha, snapshot, staging, visual_text)
 
@@ -109,6 +109,10 @@ def show(run, case):
                     else:
                         result = dispatch.verify(path)
                         print(f"  {role}/{n} {result['state']} {result['model_evidence']} {result['thread_id']}")
+                        home = job / f"session-{n}"
+                        if result["thread_id"] and (home.exists() or read(job / "clock.json").get("retain_session")):
+                            session_file(home / "sessions", result["thread_id"])
+                            print(f"    会话目录 {home / 'sessions'}")
         if (folder / "decision.json").is_file():
             from .reviews import summary, verify_decision
             decision = verify_decision(folder, case)

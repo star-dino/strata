@@ -28,6 +28,8 @@ auth.json
 /docs/private/
 /pilots/
 *.events.jsonl
+rollout-*.jsonl
+session-[0-9]*/
 *.log
 *.blend*
 *.fbx
