@@ -16,7 +16,7 @@ cp "$root"/src/strata/tools/{blender.sh,scene.py,geometry.py,image.py,README.md}
 cat >"$tmp/check-argv" <<'TEST'
 #!/usr/bin/env bash
 set -euo pipefail
-if flock -n /tmp/base_gpu.lock true; then exit 11; fi
+if flock -n "$STRATA_GPU_LOCK" true; then exit 11; fi
 [[ "$1" = --background && "$3" = --disable-autoexec && "$5" = --python-exit-code && "$6" = 1 ]]
 [[ "$7" = --python && "$8" = "$PWD/build 脚本.py" && "$9" = -- && "${10}" = '引 号' ]]
 exit 27
@@ -24,7 +24,7 @@ TEST
 chmod +x "$tmp/check-argv"
 touch 'build 脚本.py'
 rc=0
-BLENDER_BIN="$tmp/check-argv" bash tools/blender.sh run 'build 脚本.py' '引 号' || rc=$?
+STRATA_GPU_LOCK="$tmp/mock.lock" BLENDER_BIN="$tmp/check-argv" bash tools/blender.sh run 'build 脚本.py' '引 号' || rc=$?
 [[ $rc = 27 ]]
 if BLENDER_BIN="$tmp/missing" bash tools/blender.sh doctor 2>/dev/null; then exit 1; fi
 if uv run tools/geometry.py --json bad.blend 2>/dev/null; then exit 1; fi

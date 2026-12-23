@@ -2,12 +2,14 @@
 import fcntl
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import time
 
 from . import isolation
-from .casefiles import copy_files, manifest, read, require, save, sha, staging
+from .casefiles import copy_files, engineering_copies, manifest, read, require, save, sha, staging
+from .dispatch.package import verify_reference
 from .tools.image import compare, read_still
 
 CHECKS = ("geometry.json", "proof.png", "rebuilt.png", "comparison.json")
@@ -36,7 +38,8 @@ def local(work, blender, args, log, deadline, cancel, config):
                     try:
                         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     except BlockingIOError as exc:
-                        raise ValueError("工程取证停止，GPU 锁仍被占用，待核对") from exc
+                        reason = "超时" if time.time() >= deadline else "中断"
+                        raise ValueError(f"工程取证{reason}，共享 GPU 锁正忙，不能确认持有者。见 {log}") from exc
 
 
 def metrics(work, size):
@@ -86,6 +89,13 @@ def build_package(version, case, deadline, cancel, *, destination=None):
         sha(scratch / "rebuilt.png")
         copy_files(scratch, work, ["rebuilt.png"])
         save(work / "comparison.json", metrics(work, case["size"]))
+        # 仅在工程检查全部完成后加图，纯复现与干净重建不接触任何参考。
+        if destination is None and (copies := engineering_copies(case)):
+            (work / "ref").mkdir()
+            for name, ref in copies.items():
+                target = work / ref["file"]
+                shutil.copy2(version.parent / name, target)
+                verify_reference(target, ref)
         save(attempt / "completed.json", {"package": manifest(work),
              "logs": {p.name: sha(p) for p in attempt.glob("*.log")},
              "rebuilt_scene": sha(scratch / "scene.blend")})
@@ -104,6 +114,10 @@ def verify_package(version, case, *, destination=None):
                                for k in ("geometry", "render", "build", "rebuilt")}, "工程日志不一致")
     require(receipt["rebuilt_scene"] == sha(attempt / "rebuild/scene.blend"), "重建场景有变化")
     expected = {**inputs(case, version), **{name: sha(work / name) for name in CHECKS}}
+    if destination is None:
+        for ref in engineering_copies(case).values():
+            verify_reference(work / ref["file"], ref)
+            expected[ref["file"]] = ref["sha256"]
     require(expected == receipt["package"], "工程包摘要不一致")
     require(manifest(work) == expected, "工程审输入变动")
     require(sha(attempt / "rebuild/rebuilt.png") == expected["rebuilt.png"], "重建原图不一致")

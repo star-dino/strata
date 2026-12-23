@@ -3,6 +3,7 @@
 [tools]
 blender = "blender"
 codex = "codex"  # 选择 Codex CLI 安装。其他执行端需要独立适配。
+# layerfs = "/opt/layerfs/bin/layerfs"  # 默认从 PATH 查找
 
 [resources]
 gpu_lock = "/tmp/base_gpu.lock"

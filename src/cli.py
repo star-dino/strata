@@ -17,7 +17,13 @@ def main():
     parser = argparse.ArgumentParser(prog="strata", description="Strata 项目工具")
     commands = parser.add_subparsers(dest="cmd", required=True)
     actions = {"prepare": "冻结静帧输入", "draft": "派发初稿", "review": "独立审核指定版本",
-               "repair": "新会话返修", "status": "复核派发与结论", "reproduce": "不派发模型，独立复渲和重建"}
+               "repair": "新会话返修", "status": "复核派发与结论", "reproduce": "不派发模型，独立复渲和重建",
+               "library": "本地存入作品、记录人评和查找原图",
+               "capability": "按任务选取作者工具、技能和经验材料",
+               "controller": "启动或续接可分派子代理的研发主控",
+               "history": "实验性 LayerFS 作者历史和分支",
+               "base": "显示运行代码摘要或冻结基座副本",
+               "checkpoint": "隔离试渲并保存阶段快照，或恢复到新目录"}
     if sys.argv[1:2] and sys.argv[1] in actions:
         os.execvp("uv", ["uv", "run", "--no-project", "--script", str(ROOT / "src/run.py"), *sys.argv[1:]])
     for key, description in actions.items():

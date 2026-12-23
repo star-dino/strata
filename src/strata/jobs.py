@@ -1,11 +1,15 @@
 """一次派发的时限、重入和现场核查。"""
 import fcntl
 import time
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import base
+from . import capabilities
 from . import dispatch
 from . import isolation
+from . import layerfs
 from .casefiles import manifest, read, require, save, sha
 
 ROLES = ("author", "visual", "engineering", "compare")
@@ -20,7 +24,8 @@ def new_job(folder, role, case):
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "clock.json"
     if not path.exists():
-        save(path, {"role": role, "started": time.time(), "limit": limit(role, case), "retain_session": True})
+        save(path, {"role": role, "started": time.time(), "limit": limit(role, case),
+                    "base_sha256": base.identity(), "retain_session": True})
     return deadline_for(folder, role, case)
 
 
@@ -44,39 +49,88 @@ def options(role, case):
 
 
 def interrupted_review(folder, case, *, record=False):
+    require(folder.name in ("visual", "compare", "engineering"), "需要审核角色")
+    return _interrupted(folder, case, record=record)
+
+
+def check_unsubmitted(version, case, *, first_only=False):
+    """只允许首次中断恢复和未交卷诊断使用，二者共享起点和历史清单。"""
+    folder = version / "author"
+    require(folder.is_dir() and not folder.is_symlink() and (folder / "1").is_dir(),
+            "需要首次派发记录")
+    names = {"author", "task.json"}
+    if "checkpoint" in read(version / "task.json"):
+        names.add("seed")
+    require({p.name for p in version.iterdir()} == names, "需要未交卷且无下游记录的作者工单")
+    expected = {"clock.json", "1", "probe-1.json"}
+    if not first_only and (folder / "2").exists():
+        expected.update(("2", "probe-2.json"))
+        if (folder / "interruption.json").exists():
+            expected.add("interruption.json")
+    for number in ("1", "2"):
+        if number in expected and (folder / f"session-{number}").is_dir():
+            expected.add(f"session-{number}")
+    if "layerfs" in case["runtime"]:
+        for number in ("1", "2"):
+            if number in expected:
+                history = folder / f"history-{number}"
+                require(not history.is_symlink() and read(history / "release.json") == case["runtime"]["layerfs"],
+                        "作者历史起点不符")
+                expected.add(history.name)
+    require({p.name for p in folder.iterdir()} == expected, "派发记录缺失或多余")
+
+
+def recover_author(folder, case, work, prompt, expected):
+    """只承接可核验的原工作区。保留作者的草稿，不引入审核材料。"""
+    require(folder.name == "author" and not (folder / "probe-2.json").exists(), "无作者恢复机会")
+    require((folder / "1/prompt.txt").read_text() == prompt, "中断前作者任务不符")
+    require(read(folder / "probe-1.json")["marker"] == "STRATA_ISOLATED " + isolation.digest_files(expected),
+            "中断前作者材料不符")
+    files = manifest(work)
+    marker = "STRATA_ISOLATED " + isolation.digest_files(files)
+    capabilities.verify_retry(case, {"marker": marker, "retry_files": files})
+    return _interrupted(folder, case, record=True, retry_marker=marker)
+
+
+def _interrupted(folder, case, *, record=False, retry_marker=None):
     """只在明确确认外部中断后记录旁证。保留断流现场，不补造进程退出码。"""
     attempt = folder / "1"
     status = read(attempt / "status.json")
-    require(folder.name in ("visual", "compare", "engineering") and status["state"] == "running"
+    require(folder.name in ROLES and status["state"] == "running"
+            and not any(status.get(k) for k in ("timed_out", "interrupted", "launch_error"))
             and status["ok"] is False and status["exit_code"] is None
             and status.get("start_ticks") and dispatch.active(attempt) is False,
-            "不能确认首审进程已退出")
+            "不能确认首轮进程已退出")
     files = manifest(attempt)
     require(set(files) == {"status.json", "request.json", "prompt.txt", "stderr.log", "run.events.jsonl"},
-            "首审存在终态文件或缺少原始证据")
+            "首轮存在终态文件或缺少原始证据")
     request = read(attempt / "request.json")
-    require(files["prompt.txt"] == request["prompt_sha256"], "原审工单已变动")
+    require(files["prompt.txt"] == request["prompt_sha256"], "原工单已变动")
     stream = attempt / "run.events.jsonl"
     info, answer = dispatch.read_events(stream, model=case["runtime"]["model"], open_turn=True)
     counts = info["event_counts"]
     require(not answer and not info["errors"] and set(counts) <= {
         "thread.started", "turn.started", "item.started", "item.completed", "item.updated"
-    }, "非单纯中断，禁止补审")
+    }, "非单纯中断，禁止恢复")
     deadline = deadline_for(folder, folder.name, case)
     start = datetime.fromisoformat(request["started_at"]).timestamp()
     require(deadline - limit(folder.name, case) <= start < deadline, "派发时间异常")
     path = folder / "interruption.json"
     if record:
-        require(not (folder / "2").exists() and time.time() < deadline, "无补审窗口")
+        require(not (folder / "2").exists() and time.time() < deadline, "无恢复窗口")
+        _verify_request(folder, attempt, folder.name, case, request["started_at"])
         with isolation.lock_path(case["runtime"]).open("rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             save(path, {"state": "interrupted", "child_exit_code": None, "checked_at": time.time(),
-                        "gpu_lock_released": True, "thread_id": info["thread_id"], "files": files})
+                        "gpu_lock_released": True, "thread_id": info["thread_id"], "files": files,
+                        **({"retry_marker": retry_marker} if retry_marker else {})})
     evidence = read(path)
+    if folder.name == "author":
+        require(bool(evidence.get("retry_marker")), "缺少作者恢复工作区记录")
     require(evidence["state"] == "interrupted" and evidence["child_exit_code"] is None
             and start <= evidence["checked_at"] < deadline and evidence["checked_at"] <= time.time()
             and evidence["files"] == files and evidence["gpu_lock_released"] is True
-            and evidence["thread_id"] == info["thread_id"], "首审中断证据不一致")
+            and evidence["thread_id"] == info["thread_id"], "首轮中断证据不一致")
     return {"ok": False, "state": "interrupted", "errors": ["外层中断，子进程退出码未知"],
             "thread_id": info["thread_id"], "transient": True, "started_at": request["started_at"],
             "checked_at": evidence["checked_at"]}
@@ -84,9 +138,19 @@ def interrupted_review(folder, case, *, record=False):
 
 def check_attempt(folder, attempt, role, case):
     if attempt.name == "1" and (folder / "interruption.json").exists():
-        receipt = interrupted_review(folder, case)
+        receipt = _interrupted(folder, case)
     else:
         receipt = dispatch.verify(attempt)
+    retained = _verify_request(folder, attempt, role, case, receipt["started_at"])
+    if retained and receipt["thread_id"]:
+        isolation.session_file(folder / f"session-{attempt.name}/sessions", receipt["thread_id"])
+    if role == "author" and "layerfs" in case["runtime"] and receipt["state"] != "interrupted":
+        history = folder / f"history-{attempt.name}"
+        receipt["history"] = layerfs.verify(history, attempt, receipt, case["runtime"]["layerfs"])
+    return receipt
+
+
+def _verify_request(folder, attempt, role, case, started_at):
     request = read(attempt / "request.json")
     argv = request["argv"]
     flags = options(role, case)
@@ -97,15 +161,13 @@ def check_attempt(folder, attempt, role, case):
         # 只兼容旧的临时会话收据。新派发始终使用独立持久目录。
         flags.insert(flags.index("--skip-git-repo-check"), "--ephemeral")
     else:
-        require(len(mounts) == 1, "缺少本次独立会话挂载")
+        require(len(mounts) == 1 and "STRATA_RESUME=1" not in argv, "缺少本次独立会话挂载")
         mount = Path(mounts[0].partition("=")[2])
         expected_session = folder / f"session-{attempt.name}/sessions"
         if role in ("visual", "compare"):
             require(mount.parent == Path("/tmp") and mount.name.startswith("strata-"), "盲审会话未匿名")
         else:
             require(mount == expected_session, "会话挂载路径不符")
-        if receipt["thread_id"]:
-            isolation.session_file(expected_session, receipt["thread_id"])
     work = folder.parent.parent / "work" / folder.parent.name if role == "author" else folder / "package"
     prefix = [*isolation.NAMESPACE, "bash", str(isolation.ROOT / "sandbox.sh"), str(work), role]
     # 角色后固定为 Blender、CLI、Python、包、uv 和登录文件六个挂载参数。
@@ -113,16 +175,31 @@ def check_attempt(folder, attempt, role, case):
     require(request["model"] == case["runtime"]["model"] and request["effort"] == case["runtime"]["effort"]
             and argv[-len(flags):] == flags and argv[end-len(prefix):end] == prefix
             and request["cwd"] == "/", "派发参数、角色或挂载路径不符")
+    if role == "author" and "layerfs" in case["runtime"]:
+        history = folder / f"history-{attempt.name}"
+        require(f"STRATA_GATE={history / 'gate'}" in argv[:end-len(prefix)], "作者缺少历史钩子")
     observed = read(folder / f"probe-{attempt.name}.json")
+    expected = [arg.removeprefix("STRATA_EXPECTED=") for arg in argv if arg.startswith("STRATA_EXPECTED=")]
+    # 旧版只传摘要，且两次作者挂载必须相同。新版同时传前缀，重试另存完整文件清单。
+    marker = observed["marker"]
+    legacy = expected == [marker.removeprefix("STRATA_ISOLATED ")]
+    require(not expected or expected == [marker] or legacy, "预期挂载与探针不符")
+    if attempt.name == "2":
+        if role != "author" or legacy:
+            require(marker == read(folder / "probe-1.json")["marker"], "重试材料与首次不符")
+        if role == "author" and (case.get("capabilities") or "retry_files" in observed or expected and not legacy):
+            capabilities.verify_retry(case, observed)
     require(observed["marker"] in (attempt / "stderr.log").read_text(errors="replace").splitlines(),
             "实派发文件与预检不一致")
-    start = datetime.fromisoformat(receipt["started_at"]).timestamp()
-    require(clock["limit"] == limit(role, case) and clock["started"] <= start
+    start = datetime.fromisoformat(started_at).timestamp()
+    require(type(request.get("timeout")) in (float, int) and request["timeout"] > 0
+            and clock["limit"] == limit(role, case) and clock["started"] <= start
             and start + request["timeout"] <= clock["started"] + limit(role, case) + 0.25, "不在本轮时限内")
-    return receipt
+    return bool(mounts)
 
 
-def result(folder, role, case):
+def checked_attempts(folder, role, case):
+    """核对每次派发和重试关系。仅供本地复核，生产流程用 result 要求成功。"""
     first = folder / "1"
     receipt = check_attempt(folder, first, role, case)
     attempt = first
@@ -134,16 +211,28 @@ def result(folder, role, case):
         require(not prior["thread_id"] or prior["thread_id"] != receipt["thread_id"], "重试复用了首轮会话")
         require(sha(first / "prompt.txt") == sha(attempt / "prompt.txt"), "重试工单已变动")
         if prior["state"] == "interrupted":
-            require(prior["checked_at"] <= datetime.fromisoformat(receipt["started_at"]).timestamp()
-                    and read(folder / "probe-1.json")["marker"] == read(folder / "probe-2.json")["marker"],
-                    "补审先于中断确认或没有沿用原包")
+            require(prior["checked_at"] <= datetime.fromisoformat(receipt["started_at"]).timestamp(),
+                    "恢复先于中断确认")
+            if role == "author":
+                _check_resume_marker(folder, read(folder / "probe-2.json"))
+    return receipt, attempt
+
+
+def result(folder, role, case):
+    receipt, attempt = checked_attempts(folder, role, case)
     require(receipt["ok"], f"{role} 未完成，见 {attempt}，{receipt['errors']}")
     return receipt, attempt
 
 
-def launch(folder, role, work, case, prompt, deadline, cancel=None):
+def _check_resume_marker(folder, probe):
+    require(read(folder / "interruption.json")["retry_marker"] == probe["marker"],
+            "恢复工作区与中断确认时不符")
+
+
+def launch(folder, role, work, case, prompt, deadline, cancel=None, *, expected):
     """相同目录只复核，不重新消费。临时故障最多在同一截止时间前再试一次。"""
     blender = Path(case["blender"])
+    digest = isolation.digest_files(expected)
     require(not (folder / "2").exists() or (folder / "1").exists(), "尝试记录断号，拒绝重发")
     for number in ("1", "2"):
         attempt = folder / number
@@ -153,15 +242,41 @@ def launch(folder, role, work, case, prompt, deadline, cancel=None):
             require(0 < deadline - time.time() <= limit(role, case), f"{role} 已到时限或时钟异常")
             require(sha(blender / "blender") == case["blender_sha256"], "Blender 可执行文件已变动")
             probe = isolation.probe(work, role, blender, case["runtime"])
+            if role != "author" or number == "1":
+                require(probe["marker"] == "STRATA_ISOLATED " + digest,
+                        "实际挂载与授权清单不符")
+            if role != "author" and number == "2":
+                require(probe["marker"] == read(folder / "probe-1.json")["marker"],
+                        "补审必须沿用首审材料")
+            if role == "author" and number == "2":
+                probe["retry_files"] = manifest(work)
+                capabilities.verify_retry(case, probe)
+                if (folder / "interruption.json").exists():
+                    _check_resume_marker(folder, probe)
+                else:
+                    require({k: v for k, v in probe["retry_files"].items()
+                             if not k.startswith("studies/")} == expected,
+                            "临时故障后作者交接或工作文件已变动，停止自动重试")
+            config = case["runtime"].get("layerfs") if role == "author" else None
+            history = folder / f"history-{number}"
             with isolation.session_directory(folder / f"session-{number}", role) as session:
-                argv = isolation.command(work, role, blender, options(role, case), case["runtime"], session=session)
-                remaining = deadline - time.time()
-                require(0 < remaining <= limit(role, case), "实派发超出指定时限")
-                save(record, probe)
-                print(f"{role} 第 {number} 次，截止 {utc(deadline)}，证据 {attempt}", flush=True)
-                dispatch.run(argv, cwd=Path("/"), prompt=prompt, evidence=attempt, timeout=remaining, cancel=cancel,
-                             model=case["runtime"]["model"], effort=case["runtime"]["effort"],
-                             lock_path=isolation.lock_path(case["runtime"]))
+                argv = isolation.command(work, role, blender, options(role, case), case["runtime"],
+                                         session=session, expected_marker=probe["marker"],
+                                         **({"gate": history / "gate"} if config else {}))
+                with layerfs.capture(history, config, work) if config else nullcontext() as recorder:
+                    remaining = deadline - time.time()
+                    require(0 < remaining <= limit(role, case), "实派发超出指定时限")
+                    save(record, probe)
+                    print(f"{role} 第 {number} 次，截止 {utc(deadline)}，证据 {attempt}", flush=True)
+                    receipt = dispatch.run(argv, cwd=Path("/"), prompt=prompt, evidence=attempt,
+                                           timeout=remaining, cancel=cancel, model=case["runtime"]["model"],
+                                           effort=case["runtime"]["effort"],
+                                           lock_path=isolation.lock_path(case["runtime"]),
+                                           observer=recorder.feed if recorder else None)
+                    if recorder:
+                        require(not receipt["launch_error"], receipt["launch_error"])
+            if recorder:
+                layerfs.seal(history, attempt, receipt)
         receipt = check_attempt(folder, attempt, role, case)
         require((attempt / "prompt.txt").read_text() == prompt, "该版已有其他任务，拒绝重复派发")
         if receipt["ok"] or not receipt["transient"] or (cancel and cancel.is_set()):

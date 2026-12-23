@@ -77,6 +77,17 @@ class DispatchTests(unittest.TestCase):
             self.execute(fake(events(model="other")))
         self.assertEqual(status, dispatch.verify(self.evidence))
 
+    def test_failed_history_preserves_raw_stream(self):
+        def observer(data):
+            raise OSError("cannot commit")
+
+        raw = events()
+        status = self.execute(fake(raw), observer=observer)
+        self.assertFalse(status["ok"])
+        self.assertFalse(status["transient"])
+        self.assertIn("cannot commit", status["launch_error"])
+        self.assertEqual((self.evidence / "run.events.jsonl").read_bytes(), raw)
+
     def test_request_and_declarations(self):
         accepted = self.execute(fake(events(model="test-model")))
         self.assertEqual(accepted["model_evidence"], "声明一致")
