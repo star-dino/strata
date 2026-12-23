@@ -111,6 +111,8 @@ BRIEF
 cat "$RUN/v0/result.md"
 ```
 
+每次派发和重试都有独立的私有会话。例如，首轮作者的原始事件在 `$RUN/v0/author/1/run.events.jsonl`，线程 ID 在同目录的 `status.json`，会话在 `$RUN/v0/author/session-1/sessions/`。盲审使用匿名暂存目录，结束后归档。请保留整个工单。需要续接时只选择已核对的线程 ID，不要把其他角色的会话交给审核员。旧临时会话无法从事件流补回。
+
 ## 查看结果
 
 先打开 `$RUN/v0/snapshot/render.png` 看成图，再阅读 `$RUN/v0/result.md`。要接入自己的工具，可读取同目录的 `decision.json`。

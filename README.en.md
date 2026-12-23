@@ -111,6 +111,8 @@ The `prepare` command saves the inputs and effective settings for this run. If y
 cat "$RUN/v0/result.md"
 ```
 
+Each attempt, including retries, gets a private session. For the first author attempt, see `$RUN/v0/author/1/run.events.jsonl` for raw events, `status.json` beside it for the thread ID, and `$RUN/v0/author/session-1/sessions/` for session files. Blind reviews use anonymous staging directories until they are archived. Keep the full run private. Resume only an explicitly verified thread and keep other roles’ sessions out of review packages. Old ephemeral sessions cannot be reconstructed from event logs.
+
 ## Results
 
 Open `$RUN/v0/snapshot/render.png` to see the image, then read `$RUN/v0/result.md`. For programmatic access, read `decision.json` alongside the report.

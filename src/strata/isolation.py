@@ -1,10 +1,14 @@
 """Local Linux mount and PID isolation for an individual dispatch."""
 import hashlib
 import os
+from contextlib import contextmanager
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
+from uuid import UUID
+
 import PIL
 
 from .settings import DEFAULT_LOCK
@@ -15,7 +19,7 @@ LOCK = Path(DEFAULT_LOCK)
 NAMESPACE = ["unshare", "--mount", "--propagation", "private", "--pid", "--fork",
              "--kill-child", "--mount-proc", "--ipc"]
 CODEX = ["/opt/cli/bin/codex", "exec", "--json", "--ignore-user-config",
-         "--ephemeral", "--skip-git-repo-check", "--disable", "multi_agent",
+         "--skip-git-repo-check", "--disable", "multi_agent",
          "--disable", "plugins", "--disable", "memories", "--no-subagents",
          "-s", "danger-full-access"]
 
@@ -61,7 +65,67 @@ def lock_path(config=None):
     return Path(config["gpu_lock"]) if config else LOCK
 
 
-def command(work, role, blender, args, config=None, *, login=True):
+def separate_mounts(roots, paths):
+    """整个运行目录会挂进隔离空间。阻止目录重叠绕开工作副本的文件清单。"""
+    private = [Path(p).resolve() for p in paths if p is not None]
+    for root in roots:
+        tool = Path(root).resolve()
+        if any(p.is_relative_to(tool) or tool.is_relative_to(p) for p in private):
+            raise ValueError("工具挂载目录与项目、工单或登录文件重叠，请使用独立安装目录")
+
+
+def shared_roots(cli):
+    """所有隔离角色均可见的安装目录。"""
+    return [cli, sys.base_prefix, Path(PIL.__file__).parent.parent,
+            "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/lib64", "/usr/share"]
+
+
+@contextmanager
+def session_directory(home, role):
+    """只挂本次的 sessions。盲审的 mountinfo 不能出现项目名或版本。"""
+    if home.resolve() != home.absolute() or home.resolve().is_relative_to(REPO):
+        raise ValueError("会话必须保存在仓外的独立目录中")
+    home.mkdir(mode=0o700)
+    archive = home / "sessions"
+    blind = role in ("visual", "compare")
+    try:
+        if blind:
+            stage = Path(tempfile.mkdtemp(prefix="strata-", dir="/tmp"))
+        else:
+            archive.mkdir(mode=0o700)
+            stage = archive
+        try:
+            yield stage
+        finally:
+            if blind:
+                shutil.move(stage, archive)
+    except BaseException:
+        # 命令组装失败时只移除本次新建的空目录。保留任何已产生的会话。
+        if archive.is_dir() and not any(archive.iterdir()):
+            archive.rmdir()
+        if not any(home.iterdir()):
+            home.rmdir()
+        raise
+
+
+def session_file(directory, thread):
+    """验证 CLI 留下了指定线程的独立文件，不解析对话内容。"""
+    if (directory.resolve() != directory.absolute() or not directory.is_dir()
+            or directory.stat().st_mode & 0o077):
+        raise ValueError(f"会话目录缺失、使用链接或权限过宽 {directory}")
+    files = []
+    for path in directory.rglob("*"):
+        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            raise ValueError(f"会话目录中存在链接或特殊文件 {path}")
+        if path.is_file():
+            files.append(path)
+    if (len(files) != 1 or not files[0].match(f"rollout-*-{UUID(thread)}.jsonl")
+            or files[0].stat().st_nlink != 1 or not files[0].stat().st_size):
+        raise ValueError(f"未留存与线程 {thread} 对应的独立会话文件 {directory}")
+    return files[0]
+
+
+def command(work, role, blender, args, config=None, *, login=True, session=None):
     if not sys.platform.startswith("linux") or os.geteuid() != 0:
         raise ValueError("需要 Linux root 和私有挂载命名空间")
     auth = Path(os.getenv("CODEX_HOME", Path.home() / ".codex")) / "auth.json"
@@ -78,13 +142,28 @@ def command(work, role, blender, args, config=None, *, login=True):
     packages = Path(PIL.__file__).parent.parent
     if not (packages / "PIL").is_dir() or not (packages / "numpy").is_dir():
         raise ValueError("请通过 strata 入口调用专用的 uv 脚本环境")
+    cli = runtime(config["codex"] if config else "codex")
+    roots = shared_roots(cli)
+    if role in ("author", "engineering"):
+        roots.append(blender)
+    separate_mounts(roots, [work, auth, session])
+    if args[:2] == CODEX[:2] and (not session or "--ephemeral" in args):
+        raise ValueError("实验派发必须留存独立会话")
+    if session is not None:
+        separate_mounts([session], [work, auth.parent, REPO])
+        if session.resolve() != session.absolute():
+            raise ValueError("会话挂载目录无效")
+        if role in ("visual", "compare") and not (session.parent == Path("/tmp")
+                                                  and session.name.startswith("strata-")):
+            raise ValueError("盲审会话必须使用匿名暂存目录")
     return list(map(str, [
         "env", "-i", "PATH=/usr/bin:/usr/sbin", "LANG=C.UTF-8",
+        *([f"STRATA_SESSION={session}"] if session else []),
         f"STRATA_HOST_MNT={os.readlink('/proc/self/ns/mnt')}",
         f"STRATA_HOST_LOCK={lock}",
         "setpriv", "--pdeathsig", "KILL",
         *NAMESPACE, *([] if login else ["--net"]), "bash", ROOT / "sandbox.sh",
-        work, role, blender, runtime(config["codex"] if config else "codex"), sys.base_prefix, packages, binary("uv"),
+        work, role, blender, cli, sys.base_prefix, packages, binary("uv"),
         auth if login else "-", *args,
     ]))
 

@@ -39,7 +39,14 @@ readonly_mount "$runtime" /opt/cli
 readonly_mount "$python" /opt/python
 readonly_mount "$packages" /opt/packages
 readonly_mount "$uv" /bin-local/uv
-# Use existing CLI sign-in only. No history, git config, memory, plugins or sessions.
+# Only the fresh session directory for this attempt can persist.
+if [[ -n ${STRATA_SESSION:-} ]]; then
+    state=$STRATA_SESSION
+    [[ -d $state && ! -L $state && $(stat -c %u:%a "$state") == 0:700 ]] || exit 125
+    [[ -z $(find "$state" -mindepth 1 -print -quit) ]] || exit 125
+    mkdir "$root/root/.codex/sessions"
+    mount --bind "$state" "$root/root/.codex/sessions"
+fi
 if [[ $login != - ]]; then readonly_mount "$login" /root/.codex/auth.json; fi
 env_extra=()
 if [[ $role != author ]]; then cp "$schema" "$root/opt/report.json"; fi
@@ -82,7 +89,7 @@ exec chroot "$root" /usr/bin/setpriv --bounding-set=-all --no-new-privs /usr/bin
         set -euo pipefail
         cd /work
         unset OLDPWD
-        for file in /AGENTS.md /root/AGENTS.md /home /mnt /root/.codex/{AGENTS.md,config.toml,sessions,history.jsonl,plugins,skills}; do
+        for file in /AGENTS.md /root/AGENTS.md /home /mnt /root/.codex/{AGENTS.md,config.toml,history.jsonl,plugins,skills}; do
             [[ ! -e $file ]] || exit 125
         done
         grep -Eq "^CapEff:[[:space:]]+0+$" /proc/self/status

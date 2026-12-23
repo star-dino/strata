@@ -17,6 +17,7 @@ class Namespaces(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix="隔离 试验 ")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        self.enterContext(patch.object(isolation, "LOCK", self.root / "gpu.lock"))
         self.work = self.root / "项目 α"
         self.work.mkdir()
         self.bin = self.root / "bin"
@@ -31,6 +32,23 @@ class Namespaces(unittest.TestCase):
     def inside(self, role, script):
         cmd = isolation.command(self.work, role, self.bin, ["bash", "-ec", script], login=False)
         return subprocess.run(cmd, cwd="/", capture_output=True, text=True, timeout=20, check=True)
+
+    def test_tool_mount_cannot_include_work_or_login(self):
+        for tool in (self.root, self.work, self.work / "bin"):
+            with self.assertRaisesRegex(ValueError, "工具挂载目录"):
+                isolation.command(self.work, "engineering", tool, ["true"], login=False)
+        alias = self.root / "tool-alias"
+        alias.symlink_to(self.root)
+        with self.assertRaisesRegex(ValueError, "工具挂载目录"):
+            isolation.command(self.work, "author", alias, ["true"], login=False)
+        with patch.object(isolation, "runtime", return_value=self.root):
+            with self.assertRaisesRegex(ValueError, "工具挂载目录"):
+                isolation.command(self.work, "visual", self.bin, ["true"], login=False)
+        with patch.dict(os.environ, {"CODEX_HOME": str(self.bin / "profile")}):
+            with self.assertRaisesRegex(ValueError, "工具挂载目录"):
+                isolation.command(self.work, "engineering", self.bin, ["true"], login=False)
+        # 视觉包不挂载 Blender。
+        isolation.command(self.work, "visual", self.root, ["true"], login=False)
 
     def test_blind(self):
         for role in ("visual", "compare"):
@@ -61,6 +79,38 @@ class Namespaces(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "GPU"):
             isolation.probe(self.work, "author", self.bin, config, login=False)
         self.assertEqual(lock.read_text(), "occupied")
+
+    def test_private_sessions_survive_sandbox_exit(self):
+        thread = "00000000-0000-0000-0000-000000000042"
+        for role in ("visual", "compare", "author", "engineering"):
+            home = self.root / role
+            with isolation.session_directory(home, role) as session:
+                script = """
+                    test -z "$(ls -A /root/.codex/sessions)"
+                    test -z "${STRATA_SESSION:-}"
+                    test ! -e /root/.codex/auth.json
+                    echo test > /root/.codex/sessions/rollout-test-THREAD.jsonl
+                    cat /proc/self/mountinfo
+                """.replace("THREAD", thread)
+                cmd = isolation.command(self.work, role, self.bin, ["bash", "-ec", script],
+                                        login=False, session=session)
+                result = subprocess.run(cmd, cwd="/", capture_output=True, text=True, timeout=20, check=True)
+                if role in ("visual", "compare"):
+                    self.assertNotIn(str(self.root), result.stdout)
+                self.assertEqual(subprocess.run(cmd, cwd="/", capture_output=True, timeout=20).returncode, 125)
+            self.assertEqual(isolation.session_file(home / "sessions", thread).read_text(), "test\n")
+            self.assertFalse((home / "auth.json").exists())
+        with self.assertRaisesRegex(ValueError, "留存"):
+            isolation.command(self.work, "author", self.bin, isolation.CODEX, login=False)
+
+    def test_anonymous_session_survives_exception(self):
+        home = self.root / "session"
+        with self.assertRaises(InterruptedError):
+            with isolation.session_directory(home, "visual") as session:
+                (session / "partial").write_text("partial")
+                raise InterruptedError()
+        self.assertEqual((home / "sessions/partial").read_text(), "partial")
+        self.assertFalse(session.exists())
 
     def test_author_lock(self):
         (self.work / "AGENTS.md").write_text("local")

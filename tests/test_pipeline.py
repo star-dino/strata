@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from uuid import uuid4
 from unittest.mock import patch
 
 from PIL import Image
@@ -88,11 +89,13 @@ class Trial(unittest.TestCase):
         else:
             still(work / args[-1])
 
-    def command(self, work, role, blender, args, config):
+    def command(self, work, role, blender, args, config, *, session):
         version = work.name if role == "author" else work.parent.parent.name
         marker = self.probe(work)["marker"]
         self.launched.append((role, version))
-        key = f"{role}/{version}/{len(self.launched)}"
+        key = str(uuid4())
+        self.assertEqual(list(session.iterdir()), [])
+        (session / f"rollout-test-{key}.jsonl").write_text("{}\n")
         events = [{"type": "thread.started", "thread_id": key}, {"type": "turn.started"}]
         if self.mode == "transient":
             events.append({"type": "turn.failed", "error": {"message": "HTTP 503 Service unavailable"}})
@@ -125,7 +128,7 @@ class Trial(unittest.TestCase):
                         "phase": "final_answer"}}, {"type": "turn.completed"}]
         body = "\n".join(map(json.dumps, events))
         return [sys.executable, "-c", f"import sys; print({marker!r}, file=sys.stderr);print({body!r});sys.exit({int(self.mode == 'transient')})",
-                *isolation.NAMESPACE, "bash", str(cf.ROOT / "sandbox.sh"), str(work), role,
+                f"STRATA_SESSION={session}", *isolation.NAMESPACE, "bash", str(cf.ROOT / "sandbox.sh"), str(work), role,
                 str(blender), "runtime", "python", "packages", "uv", "mock", *args]
 
     def test_wrong_role_and_clock(self):
@@ -255,6 +258,30 @@ class Trial(unittest.TestCase):
                     pipeline.author(run, self.case, "v0")
         self.assertEqual(self.launched, [])
 
+    def test_prelaunch_failure_keeps_deadline_and_allows_retry(self):
+        folder = self.v0 / "author"
+        with patch.object(isolation, "command", side_effect=ValueError("组装失败")):
+            with self.assertRaisesRegex(ValueError, "组装失败"):
+                self.draft()
+        clock = cf.read(folder / "clock.json")
+        self.assertFalse((folder / "1").exists())
+        self.assertEqual(self.launched, [])
+        self.draft()
+        self.assertEqual(self.launched, [("author", "v0")])
+        self.assertEqual(cf.read(folder / "clock.json"), clock)
+
+    def test_private_attempts(self):
+        self.draft()
+        reviews.review(self.v0, self.case)
+        for role in ("author", "visual", "engineering"):
+            job = self.v0 / role
+            self.assertNotIn("--ephemeral", cf.read(job / "1/request.json")["argv"])
+            thread = cf.read(job / "1/status.json")["thread_id"]
+            session = isolation.session_file(job / "session-1/sessions", thread)
+            session.rename(job / "detached")
+            with self.assertRaisesRegex(ValueError, "会话"):
+                jobs.check_attempt(job, job / "1", role, self.case)
+
     def test_single_transient_retry_and_stop(self):
         self.mode = "transient"
         for _ in range(2):
@@ -263,6 +290,17 @@ class Trial(unittest.TestCase):
         self.assertEqual(len(self.launched), 2)
         first, second = [cf.read(self.v0 / f"author/{n}/request.json") for n in (1, 2)]
         self.assertGreater(first["timeout"], second["timeout"])
+
+        job = self.v0 / "author"
+        for n in ("1", "2"):
+            thread = cf.read(job / n / "status.json")["thread_id"]
+            session = isolation.session_file(job / f"session-{n}/sessions", thread)
+            session.rename(job / f"detached-{n}")
+            with self.assertRaisesRegex(ValueError, "会话"):
+                jobs.check_attempt(job, job / n, "author", self.case)
+
+        with self.assertRaisesRegex(ValueError, "会话"):
+            pipeline.show(self.run_dir, self.case)
 
     def orphan(self):
         self.draft()

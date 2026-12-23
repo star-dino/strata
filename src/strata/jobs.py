@@ -20,7 +20,7 @@ def new_job(folder, role, case):
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "clock.json"
     if not path.exists():
-        save(path, {"role": role, "started": time.time(), "limit": limit(role, case)})
+        save(path, {"role": role, "started": time.time(), "limit": limit(role, case), "retain_session": True})
     return deadline_for(folder, role, case)
 
 
@@ -90,6 +90,22 @@ def check_attempt(folder, attempt, role, case):
     request = read(attempt / "request.json")
     argv = request["argv"]
     flags = options(role, case)
+    clock = read(folder / "clock.json")
+    require(clock["role"] == role == folder.name, "派发角色不符")
+    mounts = [a for a in argv if a.startswith("STRATA_SESSION=")]
+    if not clock.get("retain_session") and not mounts:
+        # 只兼容旧的临时会话收据。新派发始终使用独立持久目录。
+        flags.insert(flags.index("--skip-git-repo-check"), "--ephemeral")
+    else:
+        require(len(mounts) == 1, "缺少本次独立会话挂载")
+        mount = Path(mounts[0].partition("=")[2])
+        expected_session = folder / f"session-{attempt.name}/sessions"
+        if role in ("visual", "compare"):
+            require(mount.parent == Path("/tmp") and mount.name.startswith("strata-"), "盲审会话未匿名")
+        else:
+            require(mount == expected_session, "会话挂载路径不符")
+        if receipt["thread_id"]:
+            isolation.session_file(expected_session, receipt["thread_id"])
     work = folder.parent.parent / "work" / folder.parent.name if role == "author" else folder / "package"
     prefix = [*isolation.NAMESPACE, "bash", str(isolation.ROOT / "sandbox.sh"), str(work), role]
     # 角色后固定为 Blender、CLI、Python、包、uv 和登录文件六个挂载参数。
@@ -100,9 +116,8 @@ def check_attempt(folder, attempt, role, case):
     observed = read(folder / f"probe-{attempt.name}.json")
     require(observed["marker"] in (attempt / "stderr.log").read_text(errors="replace").splitlines(),
             "实派发文件与预检不一致")
-    clock = read(folder / "clock.json")
     start = datetime.fromisoformat(receipt["started_at"]).timestamp()
-    require(clock["role"] == role and clock["limit"] == limit(role, case) and clock["started"] <= start
+    require(clock["limit"] == limit(role, case) and clock["started"] <= start
             and start + request["timeout"] <= clock["started"] + limit(role, case) + 0.25, "不在本轮时限内")
     return receipt
 
@@ -138,14 +153,15 @@ def launch(folder, role, work, case, prompt, deadline, cancel=None):
             require(0 < deadline - time.time() <= limit(role, case), f"{role} 已到时限或时钟异常")
             require(sha(blender / "blender") == case["blender_sha256"], "Blender 可执行文件已变动")
             probe = isolation.probe(work, role, blender, case["runtime"])
-            save(record, probe)
-            argv = isolation.command(work, role, blender, options(role, case), case["runtime"])
-            print(f"{role} 第 {number} 次，截止 {utc(deadline)}，证据 {attempt}", flush=True)
-            remaining = deadline - time.time()
-            require(0 < remaining <= limit(role, case), "实派发超出指定时限")
-            dispatch.run(argv, cwd=Path("/"), prompt=prompt, evidence=attempt, timeout=remaining, cancel=cancel,
-                         model=case["runtime"]["model"], effort=case["runtime"]["effort"],
-                         lock_path=isolation.lock_path(case["runtime"]))
+            with isolation.session_directory(folder / f"session-{number}", role) as session:
+                argv = isolation.command(work, role, blender, options(role, case), case["runtime"], session=session)
+                remaining = deadline - time.time()
+                require(0 < remaining <= limit(role, case), "实派发超出指定时限")
+                save(record, probe)
+                print(f"{role} 第 {number} 次，截止 {utc(deadline)}，证据 {attempt}", flush=True)
+                dispatch.run(argv, cwd=Path("/"), prompt=prompt, evidence=attempt, timeout=remaining, cancel=cancel,
+                             model=case["runtime"]["model"], effort=case["runtime"]["effort"],
+                             lock_path=isolation.lock_path(case["runtime"]))
         receipt = check_attempt(folder, attempt, role, case)
         require((attempt / "prompt.txt").read_text() == prompt, "该版已有其他任务，拒绝重复派发")
         if receipt["ok"] or not receipt["transient"] or (cancel and cancel.is_set()):
