@@ -159,7 +159,9 @@ To check whether a version can be rebuilt from source, choose a new output direc
 cat "$WORK/reproduction-v0/package/comparison.json"
 ```
 
-In `package/`, `proof.png` comes from rendering the saved scene again and `rebuilt.png` comes from the scene rebuilt from source. Strata compares each image with the submitted render. Inspect the images to judge whether the pixel differences matter.
+In `package/`, `proof.png` comes from rendering the saved scene again and `rebuilt.png` comes from the scene rebuilt from source. Strata compares each image with the submitted render. The standalone check measures differences and leaves the decision intact.
+
+For new runs, `prepare` freezes `max_channel_delta` from the project's `[render]` table. Override it with `--max-channel-delta`. The range is 0–255 and the default is 1. Use 0 for an exact pixel match. During review, if any RGBA channel in either verification render exceeds this limit at any pixel, Strata records a P1 finding and blocks acceptance. Older runs without this setting retain their original rules.
 
 ## Configuration
 

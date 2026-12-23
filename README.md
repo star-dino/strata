@@ -159,7 +159,9 @@ cat "$RUN/v1/result.md"
 cat "$WORK/reproduction-v0/package/comparison.json"
 ```
 
-在 `package/` 中，`proof.png` 来自原场景复渲，`rebuilt.png` 来自源码重建。两者都与交付图比较。请结合图像判断像素差异是否影响作品。
+在 `package/` 中，`proof.png` 来自原场景复渲，`rebuilt.png` 来自源码重建。两者都与交付图比较。独立复现只测量差异，不改写裁决。
+
+新工单在 `prepare` 时冻结 `[render].max_channel_delta`，可用 `--max-channel-delta` 覆盖。范围为 0–255，默认 1，设为 0 要求逐像素一致。审核时，任一复渲图或重建图的任一 RGBA 通道差超过该值，系统会追加 P1 问题并阻止通过。旧工单没有这个字段，复核时保留原规则。
 
 ## 配置
 

@@ -9,11 +9,17 @@ MODEL = {"name": "model", "reasoning_effort": "effort"}
 MACHINE = {"tools": {"blender": "blender", "codex": "codex"},
            "resources": {"gpu_lock": "gpu_lock"}, "model": MODEL}
 PROJECT = {"project": {"brief": "brief", "ref": "ref", "base": "base"},
-           "render": {"width": "width", "height": "height"},
+           "render": {"width": "width", "height": "height", "max_channel_delta": "max_channel_delta"},
            "budget": {"author_minutes": "author_minutes", "review_minutes": "review_minutes"},
            "model": MODEL}
 DEFAULT_LOCK = "/tmp/base_gpu.lock"
 EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
+
+
+def channel_limit(value):
+    if type(value) is not int or not 0 <= value <= 255:
+        raise ValueError("max_channel_delta 需要 0 至 255 的整数")
+    return value
 
 
 def load(path, fields, *, optional=False):
@@ -27,7 +33,9 @@ def load(path, fields, *, optional=False):
             raise ValueError(f"{path} 存在未知配置项，请对照示例，勿写入凭据")
         for key, raw in table.items():
             name = fields[section][key]
-            if name in ("width", "height", "author_minutes", "review_minutes"):
+            if name == "max_channel_delta":
+                channel_limit(raw)
+            elif name in ("width", "height", "author_minutes", "review_minutes"):
                 if type(raw) is not int or raw <= 0:
                     raise ValueError(f"{name} 需要正整数")
             elif not isinstance(raw, str) or not raw.strip():
@@ -42,11 +50,11 @@ def resolve(args):
     home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     machine = args.machine or home / "strata/machine.toml"
     values = {"effort": "high", "author_minutes": 60, "review_minutes": 20,
-              "gpu_lock": DEFAULT_LOCK, "codex": "codex", "blender": "blender"}
+              "max_channel_delta": 1, "gpu_lock": DEFAULT_LOCK, "codex": "codex", "blender": "blender"}
     values.update(load(machine, MACHINE, optional=args.machine is None))
     values.update(load(args.project / "project.toml", PROJECT, optional=True))
     for key in ("model", "effort", "author_minutes", "review_minutes", "gpu_lock",
-                "codex", "blender", "brief", "base", "ref"):
+                "codex", "blender", "brief", "base", "ref", "max_channel_delta"):
         if getattr(args, key) is not None:
             values[key] = getattr(args, key)
     for key in ("brief", "ref", "base", "model"):
@@ -70,5 +78,6 @@ def resolve(args):
     runtime = {"model": model, "effort": values["effort"], "codex": str(tools["codex"]),
                "gpu_lock": str(Path(values["gpu_lock"]).absolute()),
                "author_seconds": values["author_minutes"] * 60,
+               "max_channel_delta": channel_limit(values["max_channel_delta"]),
                "review_seconds": values["review_minutes"] * 60}
     return values["brief"], values["ref"], values["base"], size, tools["blender"], runtime
