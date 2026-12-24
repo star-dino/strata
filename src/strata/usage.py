@@ -8,8 +8,8 @@ from pathlib import Path
 import re
 import shlex
 
-from . import capabilities, jobs, reviews
-from .casefiles import read, require
+from . import capabilities
+from .files import read, require
 
 
 def validate_rates(rates):
@@ -135,14 +135,15 @@ def _attempt(folder, receipt, packs, rates):
                 **_tokens(receipt, rates), **_activity(folder / "run.events.jsonl", digest, packs))
 
 
-def collect(folder, role, case, rates=None):
+def collect(folder, role, case, rates=None, *, archive=None):
     """检查完整重试链。总耗时为尝试耗时之和，未观测到的用量不按零结算。"""
+    from . import jobs, reviews
     validate_rates(rates)
     require(folder.is_dir() and not folder.is_symlink()
             and {p.name for p in folder.iterdir() if p.name.isdigit()} in ({"1"}, {"1", "2"})
             and not (folder / "2").is_symlink()
             and ((folder / "2").is_dir() or not (folder / "probe-2.json").exists()), "派发尝试目录异常")
-    receipt, last = jobs.checked_attempts(folder, role, case)
+    receipt, last = jobs.checked_attempts(folder, role, case, archive=archive)
     packs = []
     if role == "author":
         reviews.verify_author_inputs(folder.parent, case, last)
@@ -150,7 +151,7 @@ def collect(folder, role, case, rates=None):
     attempts = []
     if last.name == "2":
         first = folder / "1"
-        attempts.append(_attempt(first, jobs.check_attempt(folder, first, role, case), packs, rates))
+        attempts.append(_attempt(first, jobs.check_attempt(folder, first, role, case, archive=archive), packs, rates))
     attempts.append(_attempt(last, receipt, packs, rates))
     totals = {}
     for key in ("elapsed_seconds", "input_tokens", "cached_input_tokens", "uncached_input_tokens",

@@ -1,0 +1,12 @@
+name = "clay-handoff"
+purpose = "白模与设色分两次创作。确认白模后，下一位作者接收源码和交接说明。"
+
+[[stage]]
+id = "shape"
+kind = "still"
+decision = true
+
+[[stage]]
+id = "finish"
+kind = "still"
+requires = ["shape"]

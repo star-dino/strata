@@ -6,8 +6,9 @@ import time
 from uuid import UUID
 
 from . import dispatch, isolation, settings
-from .casefiles import read, require
-from .jobs import utc
+from .codex import controller_options as options
+from .files import read, require
+from .dispatch import utc
 
 INSTRUCTIONS = """You are the persistent research lead. Use subagents for independent work that can proceed in parallel. Give each a distinct scope, then check and integrate the results yourself. Keep tightly coupled work local.
 Use prior findings in /work, check existing evidence before requesting new dispatches, keep proposed controlled experiments strictly single-variable (noting any expected reproducibility tolerance), and record decisions and unresolved questions in /work/HANDOFF.md. Honor pauses and stop at the deadline. Use the separate isolated workflow for blind reviews. Never treat a subagent as a blind reviewer."""
@@ -19,17 +20,9 @@ def configure(parser):
     parser.add_argument("--model", required=True, help="本机可用的 Codex 模型")
     parser.add_argument("--effort", choices=settings.EFFORTS, default="high")
     parser.add_argument("--minutes", type=int, default=20, help="本轮总时限，默认 20 分钟")
-    parser.add_argument("--blender", default="blender", help="Blender 可执行文件")
+    parser.add_argument("--blender", help="可选，显式挂载 Blender、图像依赖与 GPU 锁")
     parser.add_argument("--resume", action="store_true", help="只续接这个主控目录的主线程")
     parser.add_argument("--dry-run", action="store_true", help="只显示角色、命令和提示，不派发")
-
-
-def options(model, effort, thread=None):
-    # --subagents is a fresh-thread flag. Resume inherits the original choice.
-    args = ["/opt/cli/bin/codex", "exec", "--json", "--ignore-user-config",
-            "--skip-git-repo-check", "--disable", "plugins", "--disable", "memories",
-            "-s", "danger-full-access", "-m", model, "-c", f'model_reasoning_effort="{effort}"']
-    return [*args, *(["resume", thread] if thread else ["--subagents"]), "-"]
 
 
 def previous(root):
@@ -73,8 +66,11 @@ def run(args):
         print(prompt)
         return
 
-    blender = isolation.binary(args.blender)
-    require(blender.name == "blender" and blender.is_file(), "请指定 Linux Blender 可执行文件")
+    tools = None
+    if args.blender:
+        blender = isolation.binary(args.blender)
+        require(blender.name == "blender" and blender.is_file(), "请指定 Linux Blender 可执行文件")
+        tools = blender.parent
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (root / ".controller.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -87,9 +83,9 @@ def run(args):
             require(not (root / "turns").exists(), "主控已存在，请明确指定 --resume")
             work.mkdir(mode=0o700, exist_ok=True)
             (root / "session").mkdir(mode=0o700)
-        probe = isolation.probe(work, "controller", blender.parent, login=False)
+        probe = isolation.probe(work, "controller", tools, login=False)
         flags = options(args.model, args.effort, thread)
-        cmd = isolation.command(work, "controller", blender.parent, flags,
+        cmd = isolation.command(work, "controller", tools, flags,
                                 expected_marker=probe["marker"])
         evidence = root / "turns" / f"{number:06d}"
         result = dispatch.run(cmd, cwd=Path("/"), prompt=prompt, evidence=evidence,

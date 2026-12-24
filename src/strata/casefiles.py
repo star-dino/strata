@@ -1,81 +1,18 @@
 """项目输入、独立工作副本及版次清单。"""
 import hashlib
-import json
 import os
 from pathlib import Path
 import re
 import shutil
-import tempfile
-from contextlib import contextmanager
 
 from PIL import Image
 
 from . import base as codebase
 from . import briefs
+from .files import require, sha, manifest, read, save, staging, copy_files
 from .dispatch.package import freeze_reference, verify_reference
 from .isolation import ROOT, REPO, separate_mounts
-from .tools.image import read_still
-
-TOOLS = ("blender.sh", "geometry.py", "image.py", "scene.py", "README.md")
-TEMPLATES = ("AGENTS.md", "TOOLS.md")
-VERSIONS = ("v0", "v1", "v2")
-HANDOFF = "HANDOFF.md"
-
-
-def require(ok, reason):
-    if not ok:
-        raise ValueError(reason)
-
-
-def sha(path):
-    require(path.is_file() and not path.is_symlink(), f"缺少独立文件 {path}")
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
-def manifest(folder):
-    require(folder.is_dir() and not folder.is_symlink(), f"无效目录 {folder}")
-    files = {}
-    for path in sorted(folder.rglob("*")):
-        require(not path.is_symlink(), f"不接受链接 {path}")
-        if not path.is_dir():
-            files[path.relative_to(folder).as_posix()] = sha(path)
-    return files
-
-
-def read(path):
-    require(path.is_file() and not path.is_symlink(), f"缺少记录 {path}")
-    return json.loads(path.read_bytes())
-
-
-def save(path, data):
-    # 对整份记录一次性发布。已存在的证据不能原地替换。
-    text = json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
-    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8") as f:
-        f.write(text)
-        f.flush()
-        path.hardlink_to(f.name)
-
-
-@contextmanager
-def staging(dest):
-    require(not dest.exists() and not dest.is_symlink(), f"已存在，未覆盖 {dest}")
-    dest.parent.mkdir(exist_ok=True, parents=True)
-    with tempfile.TemporaryDirectory(dir=dest.parent) as folder:
-        temp = Path(folder) / "data"
-        temp.mkdir(mode=0o700)
-        yield temp
-        require(not dest.exists(), f"已存在，未覆盖 {dest}")
-        temp.rename(dest)
-
-
-def copy_files(origin, dest, files):
-    for name in files:
-        require(name and not Path(name).is_absolute() and ".." not in Path(name).parts,
-                f"清单路径越界 {name}")
-        path = dest / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(origin / name, path)
+from .still import HANDOFF, TEMPLATES, TOOLS, VERSIONS, VISUAL_LABELS, outputs
 
 
 def visual_text(path, model=None, *, exclude=()):
@@ -237,7 +174,7 @@ def prepare(project, run, brief, refs, base, size, blender, runtime, *, delivery
             shutil.copyfile(camera, target)
             require(sha(target) == review_camera[1], "冻结期间审核机位已变动")
             extra.update(review_views=review_views, review_camera_sha256=review_camera[1])
-            for role, labels in (("visual", "A"), ("compare", "AB")):
+            for role, labels in VISUAL_LABELS.items():
                 templates["task"][role] += " Inspect each additional view alongside the portrait."
                 templates["files"][role] += ", " + ", ".join(
                     f"{label}/{name}.png" for label in labels for name in review_views)
@@ -305,25 +242,6 @@ def load_case(run):
                 "工程审核参考图与工单不符")
         verify_reference(run / name, ref, source=run / "input" / key)
     return case
-
-
-def outputs(work, size):
-    require((work / "scene.blend").is_file() and (work / "scene.blend").stat().st_size > 0,
-            "缺少 scene.blend")
-    require((work / "src/build.py").is_file() and (work / "src/build.py").stat().st_size > 0,
-            "缺少 src/build.py")
-    for name in ("render.png", "scene.blend", "src"):
-        require(not (work / name).is_symlink(), f"交付不能是符号链接 {name}")
-    read_still(work / "render.png", tuple(size))
-    paths = ["scene.blend", "render.png"]
-    for name in manifest(work / "src"):
-        path = Path(name)
-        if "__pycache__" in path.parts:
-            continue
-        require(path.suffix in (".py", ".json") and not any(
-            part.startswith(".") for part in path.parts), f"未列入交付名单 src/{name}")
-        paths.append("src/" + name)
-    return {key: sha(work / key) for key in paths}
 
 
 def handoff_files(folder):

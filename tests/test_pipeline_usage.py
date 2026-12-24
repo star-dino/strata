@@ -25,6 +25,7 @@ def simulated_usage(cached, items=()):
             events[2:2] = [dict(type="item.completed", item=i) for i in items]
             events.insert(2, dict(type="item.started", item=items[0]))
         path.write_text("".join(json.dumps(e) + "\n" for e in events))
+        result.pop("stdout_arrivals", None)  # 改写了模拟流，按无接收时间的旧收据测试。
         return result
 
     return patch.object(runner, "_execute", emit)

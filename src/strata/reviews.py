@@ -10,19 +10,17 @@ from . import dispatch
 from . import inspection
 from . import isolation
 from . import jobs
-from .casefiles import VERSIONS, author_files, manifest, read, require, save, sha, snapshot
+from .casefiles import author_files, snapshot
+from .files import manifest, read, require, save, sha
 from .dispatch.package import verify_reference
-
-
-def roles(version):
-    return ("visual", "engineering") + (() if version.name == "v0" else ("compare",))
+from .still import RENDER, VERSIONS, assess, roles, validate_report
 
 
 def paired(version, role):
-    paths = {version.name: version / "snapshot/render.png"}
+    paths = {version.name: version / "snapshot" / RENDER}
     if role == "compare":
         before = VERSIONS[VERSIONS.index(version.name) - 1]
-        paths[before] = version.parent / before / "snapshot/render.png"
+        paths[before] = version.parent / before / "snapshot" / RENDER
     return paths
 
 
@@ -73,64 +71,6 @@ def send_review(version, role, case, cancel):
     jobs.launch(folder, role, work, case, prompt, deadline, cancel, expected=expected)
 
 
-def _text(text):
-    return isinstance(text, str) and text.strip().lower() not in ("", "...", "todo", "tbd", "n/a", "待填")
-
-
-def validate_report(role, data, files):
-    require(isinstance(data, dict) and set(data) == {"inspected", "summary", "evidence", "findings", "keep", "gaps"},
-            "报告结构不完整")
-    for name in ("inspected", "keep", "gaps"):
-        require(isinstance(data[name], list) and all(_text(s) for s in data[name]), f"无效报告字段 {name}")
-    require(_text(data["summary"]) and isinstance(data["findings"], list), "缺少审核结论")
-    require(data["evidence"] == ("incomplete" if data["gaps"] else "sufficient"),
-            "证据充分性与缺口不一致")
-    required = {"visual": {"A.png"}, "compare": {"A.png", "B.png"},
-                "engineering": {"scene.blend", "src/build.py", "render.png", *inspection.CHECKS}}[role]
-    seen = set(data["inspected"])
-    require(required <= seen <= set(files), f"{role} 的检查路径缺失或不属于本包 {required - seen} {seen - set(files)}")
-    if role != "engineering":
-        require(any(s.startswith("ref/") for s in seen), "视觉报告缺少参考图依据")
-        views = {s for s in files if s.startswith(("A/", "B/"))}
-        require(data["evidence"] != "sufficient" or views <= seen, "视觉报告未检查指定附图")
-        required.update(views & seen)
-    elif data["evidence"] == "sufficient":
-        require(all(path in seen for path in files if path.startswith("ref/")), "工程报告未检查指定参考图")
-    for item in data["findings"]:
-        require(isinstance(item, dict) and set(item) == {"file", "severity", "detail"} and
-                item["file"] in (seen if role == "engineering" else required) and
-                not item["file"].startswith("ref/") and
-                item["severity"] in ("P0", "P1", "P2") and _text(item["detail"]),
-                f"{role} 发现项缺少有效依据")
-    return data
-
-
-def assess(reports, labels, current, *, reproduction=None, limit=None):
-    issues, losses, keep, gaps = [], [], [], []
-    for role, report in reports.items():
-        keep.extend(report["keep"])
-        gaps.extend(report["gaps"])
-        for row in report["findings"]:
-            item = {"role": role, **row}
-            if role == "compare":
-                item["version"] = labels[row["file"][0]]
-                losses.append(item)
-                if item["version"] != current:
-                    continue
-            issues.append(item)
-    # 未记录阈值的旧工单沿用当时的裁决规则。
-    if limit is not None:
-        for name in ("proof.png", "rebuilt.png"):
-            delta = reproduction[name]["max_channel_delta"]
-            if delta > limit:
-                issues.append({"role": "engineering", "file": name, "severity": "P1",
-                               "detail": f"Max channel delta {delta}/255 exceeds the allowed {limit}/255.",
-                               "source": "reproduction"})
-    major = any(issue["severity"] in ("P0", "P1") for issue in issues)
-    return {"state": "incomplete" if gaps else "revise" if major else "accepted",
-            "issues": issues, "losses": losses, "keep": keep, "gaps": gaps}
-
-
 def trace_checks(attempt, role):
     viewed = commands = 0
     with (attempt / "run.events.jsonl").open("rb") as stream:
@@ -149,13 +89,13 @@ def verify_author_inputs(version, case, attempt):
     task = read(version / "task.json")
     inputs = {**case["inputs"], **capabilities.author_files(case)}
     if "checkpoint" in task:
-        require(version.name == "v0" and task["checkpoint"], "初稿起点记录无效")
+        require(version.name == VERSIONS[0] and task["checkpoint"], "初稿起点记录无效")
         _, files = checkpoint.draft_files(version.parent, case, version / "seed", frozen=task["checkpoint"])
         inputs.update(files)
     else:
         seed = version / "seed"
         require(not seed.exists() and not seed.is_symlink(), "存在未登记的初稿起点")
-    if version.name != "v0":
+    if version.name != VERSIONS[0]:
         previous = version.parent / VERSIONS[VERSIONS.index(version.name) - 1]
         inputs.update(author_files(previous))
     require(read(version / "author/probe-1.json")["marker"] ==
@@ -178,7 +118,7 @@ def verify_snapshot(version, case):
 def collect(version, case):
     author = verify_snapshot(version, case)
     previous = None
-    if version.name != "v0":
+    if version.name != VERSIONS[0]:
         previous = version.parent / VERSIONS[VERSIONS.index(version.name) - 1]
         previous_decision = verify_decision(previous, case)
     receipts = {"author": author}
@@ -288,7 +228,7 @@ def review(version, case):
         decision = verify_decision(version, case)
     else:
         verify_snapshot(version, case)
-        if version.name != "v0":
+        if version.name != VERSIONS[0]:
             verify_decision(version.parent / VERSIONS[VERSIONS.index(version.name) - 1], case)
         with dispatch.interruptible() as cancel, ThreadPoolExecutor(max_workers=3) as pool:
             if case.get("review_views"):

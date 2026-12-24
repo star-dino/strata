@@ -21,8 +21,9 @@ from . import library
 from . import settings
 from . import trials
 from .isolation import REPO, session_file
-from .casefiles import (HANDOFF, VERSIONS, author_files, copy_files, engineering_copies, load_case, manifest,
-                        prepare, read, require, save, sha, snapshot, staging, visual_text)
+from .casefiles import author_files, engineering_copies, load_case, prepare, snapshot, visual_text
+from .files import copy_files, manifest, read, require, save, sha, staging
+from .still import COMMANDS, DEFAULT_CHANNEL_DELTA, HANDOFF, RENDER, REVIEWERS, STYLES, VERSIONS
 
 
 @contextmanager
@@ -58,7 +59,7 @@ def _repair_task(run, case, index, change, author_note):
             note = read(run / prior / "snapshot.json").get("handoff")
             if note:
                 private.add(note)
-        seed_note = run / "v0/seed" / HANDOFF
+        seed_note = run / VERSIONS[0] / "seed" / HANDOFF
         if seed_note.exists():
             private.add(sha(seed_note))
         changes.append(visual_text(change, case["runtime"]["model"], exclude=private))
@@ -69,7 +70,7 @@ def _repair_task(run, case, index, change, author_note):
 
 
 def _draft_task(run, case, stage):
-    folder = run / "v0"
+    folder = run / VERSIONS[0]
     seed = folder / "seed"
     path = folder / "task.json"
     stored = read(path).get("checkpoint") if path.exists() else None
@@ -142,7 +143,7 @@ def author(run, case, version, change=None, *, recover=False, stage=None, dry_ru
     require(read(folder / "task.json") == task, "版本已分配给不同需求")
     if not (job / "1").exists():
         require(not any((folder / name).exists() for name in
-                        ("snapshot", "snapshot.json", "handoff", "decision.json", "visual", "engineering", "compare",
+                        ("snapshot", "snapshot.json", "handoff", "decision.json", *REVIEWERS,
                          "inspection-views", "result.md")),
                 "已有下游记录但作者收据缺失，暂停派发")
     if not work.exists() and not (job / "1").exists():
@@ -169,7 +170,7 @@ def author(run, case, version, change=None, *, recover=False, stage=None, dry_ru
         checkpoint.draft_files(run, case, seed, frozen=task["checkpoint"])
     info = snapshot(folder, work, case["size"], receipt, checkpoint=task.get("checkpoint"))
     print(f"{version} 快照已核验，{receipt['model_evidence']}，{len(info['files'])} 个交付文件")
-    print(folder / "snapshot/render.png")
+    print(folder / "snapshot" / RENDER)
     if "handoff" in info:
         print(f"已封存作者交接 {folder / 'handoff' / HANDOFF}")
 
@@ -241,7 +242,7 @@ def show(run, case):
             if (folder / "snapshot.json").exists():
                 from .reviews import verify_snapshot
                 verify_snapshot(folder, case)
-                print(f"  已核对全尺寸快照 {folder / 'snapshot/render.png'}")
+                print(f"  已核对全尺寸快照 {folder / 'snapshot' / RENDER}")
             print("  尚未验收")
 
 
@@ -278,7 +279,7 @@ def main():
                      help="用资料库中已登记的起点，若另给底模则要求摘要一致")
     new.add_argument("--capability", nargs=2, action="append", metavar=("PACK", "SHA256"),
                      help="只给作者的能力包与核准摘要，可重复")
-    new.add_argument("--style", choices=capabilities.STYLES, action=capabilities.SinglePath,
+    new.add_argument("--style", choices=STYLES, action=capabilities.SinglePath,
                      help="只给作者的风格指南，默认不选。gufeng-paper 为古风动画风格（画纸风格）")
     new.add_argument("--review-camera", nargs=2, action="append", metavar=("SCRIPT", "SHA256"),
                      help="从正式场景离线生成审核附图的独立机位脚本及核准摘要")
@@ -288,7 +289,7 @@ def main():
     new.add_argument("--engineering-ref", type=int, action="append", metavar="N",
                      help="另给工程审指定参考图，冻结编号从 1 开始，可重复指定不同编号")
     new.add_argument("--size", metavar="宽x高")
-    new.add_argument("--max-channel-delta", type=int, help="复渲和重建允许的最大单通道差，0 至 255，默认 1")
+    new.add_argument("--max-channel-delta", type=int, help=f"复渲和重建允许的最大单通道差，0 至 255，默认 {DEFAULT_CHANNEL_DELTA}")
     new.add_argument("--codex", help="Codex CLI 的命令名或路径")
     history = new.add_mutually_exclusive_group()
     history.add_argument("--layerfs", type=Path, help="指定 LayerFS 可执行文件，默认使用本机配置或 PATH")
@@ -298,7 +299,7 @@ def main():
     new.add_argument("--author-minutes", type=int)
     new.add_argument("--review-minutes", type=int)
     for key in ("draft", "review", "repair", "status", "reproduce"):
-        command = commands.add_parser(key)
+        command = commands.add_parser(key, help=COMMANDS[key])
         command.add_argument("run", type=Path)
         if key in ("review", "reproduce"):
             command.add_argument("version", choices=VERSIONS)
@@ -356,7 +357,7 @@ def main():
         return reproduce(run / args.version, case, args.destination.absolute())
     if args.cmd in ("draft", "repair"):
         draft = args.cmd == "draft"
-        version = "v0" if draft else VERSIONS[VERSIONS.index(args.base_version) + 1]
+        version = VERSIONS[0] if draft else VERSIONS[VERSIONS.index(args.base_version) + 1]
         options = {"stage": args.checkpoint} if draft else {"change": args.change, "author_note": args.author_note}
         if args.dry_run:
             return author(run, case, version, recover=args.recover_interrupted, dry_run=True, **options)

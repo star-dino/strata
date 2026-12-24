@@ -1,0 +1,11 @@
+name = "clay-first"
+purpose = "同一作者会话内先做白模，再设色和调整造型。通过工单选用阶段内指南。"
+
+[[stage]]
+id = "create"
+kind = "still"
+
+[[binding]]
+stage = "create"
+pack = "mandatory-clay-first"
+sha256 = "08a76635cb5b5c452318c5577861ffe0d60f07a0f2bd008117e7e57f0bceb31f"

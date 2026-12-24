@@ -1,5 +1,6 @@
 """环境、模型与 Harness 标记采集、脱敏复现声明与过期核验。"""
 from functools import lru_cache
+import json
 import os
 from pathlib import Path
 import platform
@@ -9,10 +10,10 @@ import subprocess
 
 from . import base, capabilities, isolation, layerfs
 from .casefiles import read, require, sha
+from .codex import observed_version
 
 FORMAT = 1
 KIND = "strata-experiment-provenance"
-CODEX_LINE = re.compile(r"^codex(?:-cli)?\s+[0-9A-Za-z._+-]+$")
 
 
 def _run_line(argv, *, cwd="/", timeout=5):
@@ -128,10 +129,7 @@ def _probe_codex_version(run):
         observed = read(probe).get("observed", [])
     except Exception:
         return None
-    for line in observed:
-        if isinstance(line, str) and CODEX_LINE.fullmatch(line.strip()):
-            return line.strip()
-    return None
+    return observed_version(observed)
 
 
 def _pack_rows(case):
@@ -370,105 +368,115 @@ def validate_card(card):
     return card
 
 
-def _single(value):
-    if isinstance(value, dict) and set(value) == {"baseline", "candidate"}:
-        return value["candidate"]
+_SIDES = ("baseline", "candidate")
+
+
+def _side(value, side):
+    """格式 1 只对不相同的值拆侧。Codex 的版本还会嵌在共享的 harness 对象内。"""
+    if isinstance(value, dict) and set(value) == set(_SIDES):
+        return value[side]
     return value
+
+
+def _context(card, side):
+    harness = {k: _side(v, side) for k, v in card["harness"].items()}
+    harness["codex"] = {k: _side(v, side) for k, v in harness["codex"].items()}
+    return {
+        **harness,
+        "environment": _side(card["environment"], side),
+        "configured": _side(card["model"]["configured"], side),
+        "packs": {p["name"]: p for p in card["capabilities"][side]},
+    }
+
+
+def _status(mismatches):
+    if any(m["severity"] == "breaking" for m in mismatches):
+        return "stale"
+    return "env_changed" if mismatches else "verified"
 
 
 def verify(card, *, pack=None, model=None, effort=None, blender=None, codex=None,
            layerfs_bin=None, no_layerfs=False, check_host=True):
-    """核对一份复现声明相对当前能力包、模型、Harness 与环境是否仍然有效或已过期。"""
+    """用同一组当前实测值分别核对两侧。缺失的可选记录不当作匹配或漂移。"""
     validate_card(card)
+    records = {side: _context(card, side) for side in _SIDES}
+    checks = {side: {} for side in _SIDES}
     mismatches = []
 
-    def mismatch(scope, field, severity, recorded, current):
-        mismatches.append({
-            "scope": scope, "field": field, "severity": severity,
-            "recorded": recorded, "current": current,
-        })
+    def check(scope, field, recorded, current, *, severity="breaking", optional=False, applies=None):
+        # 同一项两侧完全相同的漂移只报一次，保留旧客户端使用的字段和计数。
+        changes = []
+        for side, record in records.items():
+            old = recorded(record)
+            if applies is not None and side not in applies:
+                state = "not_applicable"
+            elif optional and (old is None or current is None):
+                state = "unknown"
+            elif old == current:
+                state = "match"
+            else:
+                state = "drift"
+                changes.append({"scope": scope, "field": field, "severity": severity,
+                                "recorded": old, "current": current, "side": side})
+            checks[side][field] = state
+        if len(changes) == 2 and changes[0]["recorded"] == changes[1]["recorded"]:
+            changes.pop()
+            changes[0].pop("side")
+        mismatches.extend(changes)
 
-    # 1. Strata 基座版本
-    strata = _single(card["harness"]["strata"])
-    current_base = base.identity()
-    if strata.get("base_sha256") != current_base:
-        mismatch("harness", "strata.base_sha256", "breaking", strata.get("base_sha256"), current_base)
+    check("harness", "strata.base_sha256", lambda r: r["strata"].get("base_sha256"), base.identity())
 
-    # 2. 能力包核验（工具 / 提示词 / Skill）
     if pack is not None:
-        live_pack = capabilities.inspect(Path(pack))
-        live_digest = capabilities._digest(live_pack)
+        live = capabilities.inspect(Path(pack))
+        name = live["name"]
+        prefix = f"pack:{name}"
+        targets = [side for side, record in records.items() if name in record["packs"]]
         subject = card["capabilities"].get("subject")
-        recorded = None
-        if subject and subject["name"] == live_pack["name"]:
-            recorded = next((p for p in card["capabilities"]["candidate"] if p["name"] == live_pack["name"]), None)
-            if recorded is None:
-                recorded = next((p for p in card["capabilities"]["baseline"] if p["name"] == live_pack["name"]), None)
+        # 受控替换的唯一变量只核对候选版，删除实验则只核对基线版。
+        if subject and subject["name"] == name:
+            targets = targets[-1:]
+        if not targets:
+            check("capability", prefix, lambda r: None, capabilities._digest(live))
         else:
-            recorded = next((p for p in card["capabilities"]["candidate"] if p["name"] == live_pack["name"]), None)
-        if recorded is None:
-            mismatch("capability", f"pack:{live_pack['name']}", "breaking", None, live_digest)
-        else:
-            if recorded["digest"] != live_digest:
-                changed = sorted(k for k in recorded["files"].keys() | live_pack["files"].keys()
-                                 if recorded["files"].get(k) != live_pack["files"].get(k))
-                mismatch("capability", f"pack:{live_pack['name']}.digest", "breaking",
-                         recorded["digest"], live_digest)
-                if changed:
-                    mismatch("capability", f"pack:{live_pack['name']}.files", "breaking",
-                             {k: recorded["files"].get(k) for k in changed},
-                             {k: live_pack["files"].get(k) for k in changed})
-            if recorded["kind"] != live_pack["kind"]:
-                mismatch("capability", f"pack:{live_pack['name']}.kind", "breaking",
-                         recorded["kind"], live_pack["kind"])
-            if recorded["bind"] != live_pack["bind"]:
-                mismatch("capability", f"pack:{live_pack['name']}.bind", "breaking",
-                         recorded["bind"], live_pack["bind"])
+            def pack_field(key, value):
+                check("capability", f"{prefix}.{key}", lambda r: r["packs"].get(name, {}).get(key),
+                      value, applies=targets)
 
-    # 3. 模型与推理强度
-    configured = _single(card["model"]["configured"])
-    if model is not None and configured.get("model") != model:
-        mismatch("model", "model", "breaking", configured.get("model"), model)
-    if effort is not None and configured.get("effort") != effort:
-        mismatch("model", "effort", "breaking", configured.get("effort"), effort)
+            pack_field("digest", capabilities._digest(live))
+            for key in ("files", "kind", "bind"):
+                pack_field(key, live[key])
+            for change in mismatches:
+                if change["field"] == f"{prefix}.files":
+                    old, new = change["recorded"], change["current"]
+                    changed = sorted(k for k in old.keys() | new.keys() if old.get(k) != new.get(k))
+                    change.update(recorded={k: old.get(k) for k in changed},
+                                  current={k: new.get(k) for k in changed})
 
-    # 4. Codex CLI Harness
+    if model is not None:
+        check("model", "model", lambda r: r["configured"].get("model"), model)
+    if effort is not None:
+        check("model", "effort", lambda r: r["configured"].get("effort"), effort)
+
     if codex is not None:
-        cli_bin = isolation.runtime(codex) / "bin/codex"
-        live_codex_sha = sha(cli_bin)
-        live_codex_ver = binary_version(cli_bin)
-        rec_codex = card["harness"]["codex"]
-        if rec_codex.get("sha256") and rec_codex["sha256"] != live_codex_sha:
-            mismatch("harness", "codex.sha256", "breaking", rec_codex["sha256"], live_codex_sha)
-        if rec_codex.get("version") and live_codex_ver and rec_codex["version"] != live_codex_ver:
-            mismatch("harness", "codex.version", "breaking", rec_codex["version"], live_codex_ver)
+        cli = isolation.runtime(codex) / "bin/codex"
+        check("harness", "codex.sha256", lambda r: r["codex"].get("sha256"), sha(cli), optional=True)
+        check("harness", "codex.version", lambda r: r["codex"].get("version"), binary_version(cli), optional=True)
 
-    # 5. Blender
-    env = _single(card["environment"])
     if blender is not None:
-        blender_path = isolation.binary(str(blender)) if not Path(blender).is_file() else Path(blender).resolve()
-        live_blender_sha = sha(blender_path)
-        live_blender_ver = binary_version(blender_path)
-        if env.get("blender_sha256") != live_blender_sha:
-            mismatch("environment", "blender_sha256", "breaking", env.get("blender_sha256"), live_blender_sha)
-        if env.get("blender_version") and live_blender_ver and env["blender_version"] != live_blender_ver:
-            mismatch("environment", "blender_version", "breaking", env["blender_version"], live_blender_ver)
+        path = isolation.binary(str(blender)) if not Path(blender).is_file() else Path(blender).resolve()
+        check("environment", "blender_sha256", lambda r: r["environment"].get("blender_sha256"), sha(path))
+        check("environment", "blender_version", lambda r: r["environment"].get("blender_version"),
+              binary_version(path), optional=True)
 
-    # 6. LayerFS
-    rec_lfs = _single(card["harness"]["layerfs"])
-    if no_layerfs:
-        if rec_lfs.get("enabled"):
-            mismatch("harness", "layerfs.enabled", "breaking", True, False)
-    elif layerfs_bin is not None:
-        live_lfs = layerfs.release(layerfs_bin)
-        if not rec_lfs.get("enabled"):
-            mismatch("harness", "layerfs.enabled", "breaking", False, True)
-        else:
+    if no_layerfs or layerfs_bin is not None:
+        check("harness", "layerfs.enabled", lambda r: r["layerfs"]["enabled"], not no_layerfs)
+        if not no_layerfs:
+            live_lfs = layerfs.release(layerfs_bin)
+            enabled = [side for side, record in records.items() if record["layerfs"]["enabled"]]
             for key in ("cli_sha256", "daemon_sha256"):
-                if rec_lfs.get(key) != live_lfs.get(key):
-                    mismatch("harness", f"layerfs.{key}", "breaking", rec_lfs.get(key), live_lfs.get(key))
+                check("harness", f"layerfs.{key}", lambda r: r["layerfs"].get(key),
+                      live_lfs.get(key), applies=enabled)
 
-    # 7. 宿主环境（跨机差异标记为 env_diff）
     if check_host:
         current_host = {
             "os": f"{platform.system()} {platform.release()}",
@@ -477,19 +485,22 @@ def verify(card, *, pack=None, model=None, effort=None, blender=None, codex=None
             "gpu": host_gpu(),
         }
         for key, value in current_host.items():
-            if env.get(key) is not None and env.get(key) != value:
-                mismatch("environment", key, "env_diff", env.get(key), value)
+            check("environment", key, lambda r: r["environment"].get(key), value,
+                  severity="env_diff", optional=True)
 
-    breaking = [m for m in mismatches if m["severity"] == "breaking"]
-    status = "stale" if breaking else ("env_changed" if mismatches else "verified")
+    sides = {}
+    for side in _SIDES:
+        relevant = [m for m in mismatches if m.get("side", side) == side]
+        sides[side] = {"status": _status(relevant), "checks": checks[side]}
     latest = card["outcome"].get("latest_record")
     return {
-        "status": status,
+        "status": _status(mismatches),
         "fingerprint": card["fingerprint"],
         "mode": card["experiment"]["mode"],
         "variable": card["experiment"]["variable"],
         "latest_decision": latest["decision"] if latest else None,
         "mismatches": mismatches,
+        "sides": sides,
     }
 
 
@@ -497,16 +508,38 @@ def _short(value):
     return f"`{value[:12]}`" if isinstance(value, str) and len(value) >= 12 else (str(value) if value is not None else "未知")
 
 
+def _details(record):
+    env, model = record["environment"], record["configured"]
+    strata, cli = record["strata"], record["codex"]
+    lfs, budgets = record["layerfs"], record["budgets"]
+    layer = "已关闭"
+    if lfs["enabled"]:
+        layer = (f"已开启（{lfs.get('version') or '未知'}，cli {_short(lfs.get('cli_sha256'))}，"
+                 f"daemon {_short(lfs.get('daemon_sha256'))}）")
+    return {
+        "OS / 架构": f"{env.get('os') or '未知'} / {env.get('arch') or '未知'}",
+        "Python": env.get("python") or "未知",
+        "GPU": env.get("gpu") or "未知",
+        "Blender": f"{env.get('blender_version') or '未知'}（`{env.get('blender_sha256') or '未知'}`）",
+        "分辨率": "×".join(map(str, env["size"])),
+        "重建容差": _short(env.get("max_channel_delta")) + "/255",
+        "模型 / 推理强度": f"`{model.get('model') or '未知'}` / `{model.get('effort') or '未知'}`",
+        "Strata": f"commit {_short(strata.get('commit'))}" + ("（dirty）" if strata.get("dirty") else ""),
+        "基座指纹": f"`{strata.get('base_sha256') or '未知'}`",
+        "Codex CLI": cli.get("version") or "未知",
+        "Codex 摘要": f"`{cli.get('sha256') or '未知'}`",
+        "Codex 参数": f"`{' '.join(cli.get('flags', []))}`",
+        "LayerFS": layer,
+        "时限": f"作者 {budgets['author_seconds']} 秒，审核 {budgets['review_seconds']} 秒",
+        "brief / delivery 摘要": f"{_short(record.get('brief_sha256'))} / {_short(record.get('delivery_sha256'))}",
+        "能力包": "、".join(f"`{name}` {_short(pack['digest'])}" for name, pack in record["packs"].items()) or "无",
+    }
+
+
 def markdown(card):
     """渲染脱敏的中文复现声明卡片，可直接附入能力文档或 PR。"""
     validate_card(card)
     exp = card["experiment"]
-    env = _single(card["environment"])
-    model = _single(card["model"]["configured"])
-    harness = card["harness"]
-    strata = _single(harness["strata"])
-    lfs = _single(harness["layerfs"])
-    budgets = _single(harness["budgets"])
     subject = card["capabilities"].get("subject")
     outcome = card["outcome"]
     latest = outcome.get("latest_record")
@@ -523,33 +556,13 @@ def markdown(card):
     if latest:
         lines.append(f"- **最新取舍**：`{latest['decision']}`（人工选稿 `{latest['preference']}`）—— {latest['scope']}")
 
-    lines += [
-        "",
-        "## 环境",
-        "",
-        f"- **OS / 架构**：{env.get('os') or '未知'} / {env.get('arch') or '未知'}",
-        f"- **Python**：{env.get('python') or '未知'}",
-        f"- **GPU**：{env.get('gpu') or '未知'}",
-        f"- **Blender**：{env.get('blender_version') or '未知'}（`{env.get('blender_sha256')}`）",
-        f"- **分辨率 / 重建容差**：{env['size'][0]}x{env['size'][1]}，最大单通道差 `{env.get('max_channel_delta')}/255`",
-        "",
-        "## 模型",
-        "",
-        f"- **配置**：`{model.get('model')}`（推理强度 `{model.get('effort')}`）",
-        f"- **实证回报**：{', '.join(f'`{m}`' for m in card['model']['observed']) or '尚无派发'}",
-        "",
-        "## Harness",
-        "",
-        f"- **Strata 基座**：commit {_short(strata.get('commit'))}"
-        f"{'（dirty）' if strata.get('dirty') else ''}，运行时指纹 `{strata.get('base_sha256')}`",
-        f"- **Codex CLI**：{harness['codex'].get('version') or '未知'}（摘要 `{harness['codex'].get('sha256') or '未知'}`）",
-        f"- **Codex 参数**：`{' '.join(harness['codex'].get('flags', []))}`",
-        f"- **LayerFS**：{'已开启' if lfs.get('enabled') else '已关闭'}"
-        + (f"（{lfs.get('version') or '未知'}，cli {_short(lfs.get('cli_sha256'))}，daemon {_short(lfs.get('daemon_sha256'))}）"
-           if lfs.get("enabled") else ""),
-        f"- **时限**：作者 {budgets['author_seconds']} 秒，审核 {budgets['review_seconds']} 秒",
-        f"- **需求原文摘要**：brief `{harness.get('brief_sha256')}`，delivery `{harness.get('delivery_sha256')}`",
-    ]
+    lines += ["", "## 环境、模型与 Harness", "", "| 项目 | 基线 baseline | 候选 candidate |", "| --- | --- | --- |"]
+    left, right = (_details(_context(card, side)) for side in _SIDES)
+    for label in left:
+        cells = [v.replace("|", r"\|").replace("\n", " ") for v in (left[label], right[label])]
+        lines.append(f"| {label} | {cells[0]} | {cells[1]} |")
+    observed = ", ".join(f"`{m}`" for m in card["model"]["observed"])
+    lines += ["", f"模型实证回报（两侧及盲评合并） {observed or '未知'}"]
 
     if subject:
         lines += [
@@ -572,9 +585,11 @@ def markdown(card):
                      f"常规审核 `{s['review_state'] or '无'}`，派发 {s['attempts']} 次{rep_text}")
     comp = outcome.get("comparison")
     if comp:
-        lines.append(f"- **跨工单盲评**：`{comp.get('state')}`"
-                     + (f"，发现 {comp['findings_by_side']}，缺证 {comp['gaps_count']}"
-                        if "findings_by_side" in comp else ""))
+        lines.append(f"- **跨工单盲评** `{comp.get('state')}`")
+        if "findings_by_side" in comp:
+            for side, counts in comp["findings_by_side"].items():
+                lines.append(f"  - {side} " + "，".join(f"{k} {v}" for k, v in counts.items()))
+            lines.append(f"  - 缺证 {comp['gaps_count']}")
     if latest:
         lines += [
             f"- **取舍理由**：{latest['reason']}",
@@ -592,7 +607,12 @@ def verify_summary(result):
     ]
     if result["latest_decision"]:
         lines.append(f"原记录结论：{result['latest_decision']}")
+    for side, report in result.get("sides", {}).items():
+        missing = [key for key, state in report["checks"].items() if state == "unknown"]
+        lines.append(f"- {side} {report['status']}" + (f"（缺证 {', '.join(missing)}）" if missing else ""))
     for m in result["mismatches"]:
         tag = "核心变化" if m["severity"] == "breaking" else "环境差异"
-        lines.append(f"- [{tag}] {m['scope']}.{m['field']}：{m['recorded']} -> {m['current']}")
+        old, new = (json.dumps(v, ensure_ascii=False) if isinstance(v, dict) else v
+                    for v in (m["recorded"], m["current"]))
+        lines.append(f"- [{tag}] {m.get('side', '两侧')} {m['scope']}.{m['field']} {old} -> {new}")
     return "\n".join(lines) + "\n"

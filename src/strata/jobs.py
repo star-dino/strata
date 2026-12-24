@@ -2,15 +2,17 @@
 import fcntl
 import time
 from contextlib import nullcontext
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 from . import base
 from . import capabilities
+from . import codex
 from . import dispatch
 from . import isolation
 from . import layerfs
-from .casefiles import manifest, read, require, save, sha
+from .dispatch import utc
+from .files import manifest, read, require, save, sha
 
 ROLES = ("author", "visual", "engineering", "compare")
 
@@ -43,15 +45,10 @@ def deadline_for(folder, role, case):
     return record["started"] + record["limit"]
 
 
-def utc(deadline):
-    return datetime.fromtimestamp(deadline, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-
-
 def options(role, case):
-    schema = [] if role == "author" else ["--output-schema", "/opt/report.json"]
+    schema = None if role == "author" else "/opt/report.json"
     config = case["runtime"]
-    effort = config["effort"]
-    return [*isolation.CODEX, "-m", config["model"], "-c", f'model_reasoning_effort="{effort}"', *schema, "-"]
+    return codex.job_options(config["model"], config["effort"], schema=schema)
 
 
 def interrupted_review(folder, case, *, record=False):
@@ -142,12 +139,12 @@ def _interrupted(folder, case, *, record=False, retry_marker=None):
             "checked_at": evidence["checked_at"]}
 
 
-def check_attempt(folder, attempt, role, case):
+def check_attempt(folder, attempt, role, case, *, archive=None):
     if attempt.name == "1" and (folder / "interruption.json").exists():
         receipt = _interrupted(folder, case)
     else:
         receipt = dispatch.verify(attempt)
-    retained = _verify_request(folder, attempt, role, case, receipt["started_at"])
+    retained = _verify_request(folder, attempt, role, case, receipt["started_at"], archive=archive)
     if retained and receipt["thread_id"]:
         isolation.session_file(folder / f"session-{attempt.name}/sessions", receipt["thread_id"])
     if role == "author" and "layerfs" in case["runtime"] and receipt["state"] != "interrupted":
@@ -156,7 +153,7 @@ def check_attempt(folder, attempt, role, case):
     return receipt
 
 
-def _verify_request(folder, attempt, role, case, started_at):
+def _verify_request(folder, attempt, role, case, started_at, *, archive=None):
     request = read(attempt / "request.json")
     argv = request["argv"]
     flags = options(role, case)
@@ -175,7 +172,15 @@ def _verify_request(folder, attempt, role, case, started_at):
         else:
             require(mount == expected_session, "会话挂载路径不符")
     work = folder.parent.parent / "work" / folder.parent.name if role == "author" else folder / "package"
-    prefix = [*isolation.NAMESPACE, "bash", str(isolation.ROOT / "sandbox.sh"), str(work), role]
+    root = isolation.ROOT
+    if archive is not None:
+        # 仅供历史回查。冻结副本的完整摘要须与派发时钟一致，绝不执行副本中的代码。
+        require(archive == archive.resolve() and archive.is_dir(), "冻结副本路径无效")
+        names = base.RUNTIME if (archive / "src/strata/workflow.py").exists() else base.LEGACY_RUNTIME
+        require(isolation.digest_files(base.checksums(archive, names)) == clock["base_sha256"],
+                "历史基座与派发记录不符")
+        root = archive / "src/strata"
+    prefix = [*isolation.NAMESPACE, "bash", str(root / "sandbox.sh"), str(work), role]
     # 角色后固定为 Blender、CLI、Python、包、uv 和登录文件六个挂载参数。
     end = len(argv) - len(flags) - 6
     require(request["model"] == case["runtime"]["model"] and request["effort"] == case["runtime"]["effort"]
@@ -204,16 +209,16 @@ def _verify_request(folder, attempt, role, case, started_at):
     return bool(mounts)
 
 
-def checked_attempts(folder, role, case):
+def checked_attempts(folder, role, case, *, archive=None):
     """核对每次派发和重试关系。仅供本地复核，生产流程用 result 要求成功。"""
     first = folder / "1"
-    receipt = check_attempt(folder, first, role, case)
+    receipt = check_attempt(folder, first, role, case, archive=archive)
     attempt = first
     if (folder / "2").exists():
         require(receipt["transient"], "缺少临时故障依据")
         prior = receipt
         attempt = folder / "2"
-        receipt = check_attempt(folder, attempt, role, case)
+        receipt = check_attempt(folder, attempt, role, case, archive=archive)
         require(not prior["thread_id"] or prior["thread_id"] != receipt["thread_id"], "重试复用了首轮会话")
         require(sha(first / "prompt.txt") == sha(attempt / "prompt.txt"), "重试工单已变动")
         if prior["state"] == "interrupted":

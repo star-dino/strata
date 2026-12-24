@@ -5,7 +5,15 @@
 import subprocess
 import sys
 
-from strata.pipeline import main
+def main():
+    if sys.argv[1:2] == ["workflow"]:
+        import argparse
+        from strata import workflow
+        parser = argparse.ArgumentParser(prog="strata workflow")
+        workflow.configure(parser)
+        return workflow.run(parser.parse_args(sys.argv[2:]))
+    from strata import pipeline
+    return pipeline.main()
 
 
 if __name__ == "__main__":

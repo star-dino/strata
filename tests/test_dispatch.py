@@ -1,6 +1,7 @@
 """离线仿真 CLI 进程，不进行模型调用。"""
 
 import concurrent.futures
+import hashlib
 import json
 import signal
 import subprocess
@@ -87,6 +88,50 @@ class DispatchTests(unittest.TestCase):
         self.assertFalse(status["transient"])
         self.assertIn("cannot commit", status["launch_error"])
         self.assertEqual((self.evidence / "run.events.jsonl").read_bytes(), raw)
+
+    def test_stdout_arrivals_track_raw_chunks_only(self):
+        # 同一行超过一次读取上限，含多字节字符、CRLF 且最后一行没有换行符。
+        raw = events({"type": "item.updated", "item": {"text": "x" * 70000}}).rstrip(b"\r\n")
+        chunks = []
+        status = self.execute(fake(raw, stderr=b"unrelated"), observer=chunks.append)
+        self.assertTrue(status["ok"])
+        self.assertNotIn("stdout_arrivals", status)
+        self.assertEqual(b"".join(chunks), raw)
+        rows = json.loads((self.evidence / "process.json").read_bytes())["stdout_arrivals"]
+        self.assertGreater(len(rows), 1)
+        offset = elapsed = 0
+        for row, chunk in zip(rows, chunks, strict=True):
+            offset += len(chunk)
+            self.assertEqual(set(row), {"end_byte", "elapsed_ns"})
+            self.assertEqual(row["end_byte"], offset)
+            self.assertGreaterEqual(row["elapsed_ns"], elapsed)
+            elapsed = row["elapsed_ns"]
+        self.assertEqual(offset, len(raw))
+        self.assertLessEqual(round(elapsed / 1_000_000_000, 6), status["elapsed_seconds"])
+
+    def test_arrivals_validate_offsets_and_elapsed_even_with_fresh_digest(self):
+        raw = events()
+        status = self.execute(fake(raw))
+        path = self.evidence / "process.json"
+        process = json.loads(path.read_bytes())
+
+        def refresh():
+            path.write_text(json.dumps(process))
+            status["sha256"]["process.json"] = hashlib.sha256(path.read_bytes()).hexdigest()
+            (self.evidence / "status.json").write_text(json.dumps(status))
+
+        for rows in ([], [{"end_byte": len(raw) - 1, "elapsed_ns": 0}],
+                     [{"end_byte": len(raw), "elapsed_ns": 10**14}],
+                     [{"end_byte": 1, "elapsed_ns": 1}, {"end_byte": len(raw), "elapsed_ns": 0}],
+                     [{"end_byte": 0, "elapsed_ns": 0}, {"end_byte": len(raw), "elapsed_ns": 1}]):
+            process["stdout_arrivals"] = rows
+            refresh()
+            with self.assertRaisesRegex(ValueError, "事件接收"):
+                dispatch.verify(self.evidence)
+        # 旧派发的 process.json 没有这一字段，复算结论和文件集合保持不变。
+        del process["stdout_arrivals"]
+        refresh()
+        self.assertEqual(dispatch.verify(self.evidence), status)
 
     def test_request_and_declarations(self):
         accepted = self.execute(fake(events(model="test-model")))
@@ -196,6 +241,8 @@ time.sleep(20)
         self.assertTrue(status["gpu_lock_released"])
         self.assertFalse(status["transient"])
         self.assertEqual((self.evidence / "run.events.jsonl").read_bytes(), b"partial")
+        rows = json.loads((self.evidence / "process.json").read_bytes())["stdout_arrivals"]
+        self.assertEqual(rows[-1]["end_byte"], len(b"partial"))
 
     def test_active_and_parallel_cancellation(self):
         argv = [sys.executable, "-B", "-c",

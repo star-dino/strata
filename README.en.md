@@ -12,6 +12,10 @@ A **capability** can take the form of a style guide, a measurement tool, a promp
 
 Bring reference images and a visual brief. Supply a base mesh or start from scratch. Strata uses separate Codex CLI sessions for production and review. You get a still, an editable scene, and a build script. Compare consecutive versions in a blind review or rebuild the scene from source in a clean directory. Each run supports a draft and up to two revisions.
 
+**Experimental · Workflows and handoffs**
+
+[Workflow ledgers (中文)](docs/workflow-ledger.md) track author handoffs, human decisions, and costs across runs. You can save a still workflow with its selected pack versions or run [offline Python steps (中文)](docs/steps.md) without Blender or a model login.
+
 **In development · A catalog of tested capabilities**
 
 Blender is our first case study. We aim to keep the core small, let official and community authors maintain their own capabilities, and tie verification to specific versions. The project is experimental. A community catalog and automatic model recommendations are not yet available. CLI messages and reports are in Chinese.
@@ -235,11 +239,11 @@ Preparation records the Blender executable checksum and Codex path. Keep older i
 
 **To measure a capability’s contribution, run the same task without it.** A revision starts with the previous work and feedback, so it cannot serve as an independent control.
 
-1. Choose one intended improvement and one strength to preserve. For example, check the jawline in profile and the expression from the front.
-2. Prepare separate baseline and candidate runs. Hold inputs, model, reasoning effort, and budgets constant except for the single variable under test.
+1. [Review existing traces](docs/experiments.md#从已有轨迹选择辅助) to see what the author solved unaided. Choose one intended improvement and one strength to preserve. For example, check the jawline in profile and the expression from the front.
+2. If a new comparison is needed, prepare separate baseline and candidate runs. Hold inputs, model, reasoning effort, and budgets constant except for the single variable under test.
 3. Report blind preferences, rebuild results, time spent, and failed attempts separately. Inconclusive results and regressions are useful too.
 
-The CLI compares consecutive versions within a run. For comparisons across runs, arrange the blind review separately and keep the label mapping private. See the [contribution guide](CONTRIBUTING.md) and [project direction](docs/direction.md) in Chinese.
+Revision review compares consecutive versions within a run. Use [`experiment compare`](docs/experiments.md#制作并匿名比较) to request an independent blind comparison of two eligible first drafts across runs. See the [contribution guide](CONTRIBUTING.md) and [project direction](docs/direction.md) in Chinese.
 
 ## Repository layout
 

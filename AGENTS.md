@@ -8,6 +8,11 @@
 - Keep controlled experiments strictly single-variable: lock base, landmarks, refs, model/effort, and base `brief.txt`/`delivery.txt` verbatim, changing only the single variable under test (never smuggle extra diagnostic hints or multi-variable tweaks).
 - Keep runtime instructions concise and in English. Write project documentation in Chinese.
 
+## Project direction and experiment retrospectives
+
+- Before recommending next steps, auditing past work, or changing prompts, tools, data or workflows, read [project direction](docs/direction.md) and [experiment guidance](docs/experiments.md#从已有轨迹选择辅助). State what is already documented, what the evidence supports, and what remains a hypothesis. For version claims check [compatibility](docs/compatibility.md). For human preferences check [creative review](docs/creative-review.md).
+- Start with the actual inputs, official events, source changes and artifacts. Check what the author did unaided, what changed after a cue or measurement, and what survived to delivery. Consider removing redundant help and check for lost strengths before proposing more instructions or new runs.
+
 ## Operating Strata (For Orchestrating Agents)
 
 - **Read the manuals before dispatching**: `README.md` (still workflow and config), `docs/workflows.md` (optional workflows, styles, capabilities, checkpoints and LayerFS), `docs/experiments.md` (single-variable A/B checks, cross-review, usage and decision records), and `docs/creative-review.md` (human feedback and repair).

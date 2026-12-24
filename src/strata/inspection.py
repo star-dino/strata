@@ -8,11 +8,11 @@ import subprocess
 import time
 
 from . import isolation
-from .casefiles import copy_files, engineering_copies, manifest, read, require, save, sha, staging
+from .casefiles import engineering_copies
+from .files import copy_files, manifest, read, require, save, sha, staging
 from .dispatch.package import verify_reference
+from .still import BUILD, CHECKS, PROOF, REBUILT, RENDER, REPRODUCTIONS, SCENE
 from .tools.image import compare, read_still
-
-CHECKS = ("geometry.json", "proof.png", "rebuilt.png", "comparison.json")
 
 
 def local(work, blender, args, log, deadline, cancel, config):
@@ -43,9 +43,9 @@ def local(work, blender, args, log, deadline, cancel, config):
 
 
 def metrics(work, size):
-    delivered = read_still(work / "render.png", tuple(size))
+    delivered = read_still(work / RENDER, tuple(size))
     return {name: compare(delivered, read_still(work / name, tuple(size)))
-            for name in ("proof.png", "rebuilt.png")}
+            for name in REPRODUCTIONS}
 
 
 def inputs(case, version):
@@ -74,20 +74,20 @@ def build_package(version, case, deadline, cancel, *, destination=None):
         copy_files(version / "snapshot", work, read(version / "snapshot.json")["files"])
         require(manifest(work) == files, "工程副本文件不一致")
         for label, args in (
-            ("geometry", ["check", "scene.blend", "--json", "geometry.json", "--self-intersections", "bvh"]),
-            ("render", ["render", "scene.blend", "proof.png"]),
+            ("geometry", ["check", SCENE, "--json", "geometry.json", "--self-intersections", "bvh"]),
+            ("render", ["render", SCENE, PROOF]),
         ):
             local(work, blender, args, attempt / f"{label}.log", deadline, cancel, case["runtime"])
         scratch = attempt / "rebuild"
         copy_files(work, scratch, [s for s in files if s.startswith(("src/", "assets/", "tools/"))])
-        local(scratch, blender, ["run", "src/build.py"], attempt / "build.log", deadline, cancel, case["runtime"])
-        require(not (scratch / "scene.blend").is_symlink() and (scratch / "scene.blend").is_file(),
+        local(scratch, blender, ["run", BUILD], attempt / "build.log", deadline, cancel, case["runtime"])
+        require(not (scratch / SCENE).is_symlink() and (scratch / SCENE).is_file(),
                 "重建未交付独立场景")
         isolation.fingerprint(scratch)
-        local(scratch, blender, ["render", "scene.blend", "rebuilt.png"],
+        local(scratch, blender, ["render", SCENE, REBUILT],
               attempt / "rebuilt.log", deadline, cancel, case["runtime"])
-        sha(scratch / "rebuilt.png")
-        copy_files(scratch, work, ["rebuilt.png"])
+        sha(scratch / REBUILT)
+        copy_files(scratch, work, [REBUILT])
         save(work / "comparison.json", metrics(work, case["size"]))
         # 仅在工程检查全部完成后加图，纯复现与干净重建不接触任何参考。
         if destination is None and (copies := engineering_copies(case)):
@@ -98,7 +98,7 @@ def build_package(version, case, deadline, cancel, *, destination=None):
                 verify_reference(target, ref)
         save(attempt / "completed.json", {"package": manifest(work),
              "logs": {p.name: sha(p) for p in attempt.glob("*.log")},
-             "rebuilt_scene": sha(scratch / "scene.blend")})
+             "rebuilt_scene": sha(scratch / SCENE)})
     return verify_package(version, case, destination=destination)
 
 
@@ -112,7 +112,7 @@ def verify_package(version, case, *, destination=None):
     receipt = read(attempts[-1])
     require(receipt["logs"] == {f"{k}.log": sha(attempt / f"{k}.log")
                                for k in ("geometry", "render", "build", "rebuilt")}, "工程日志不一致")
-    require(receipt["rebuilt_scene"] == sha(attempt / "rebuild/scene.blend"), "重建场景有变化")
+    require(receipt["rebuilt_scene"] == sha(attempt / "rebuild" / SCENE), "重建场景有变化")
     expected = {**inputs(case, version), **{name: sha(work / name) for name in CHECKS}}
     if destination is None:
         for ref in engineering_copies(case).values():
@@ -120,7 +120,7 @@ def verify_package(version, case, *, destination=None):
             expected[ref["file"]] = ref["sha256"]
     require(expected == receipt["package"], "工程包摘要不一致")
     require(manifest(work) == expected, "工程审输入变动")
-    require(sha(attempt / "rebuild/rebuilt.png") == expected["rebuilt.png"], "重建原图不一致")
+    require(sha(attempt / "rebuild" / REBUILT) == expected[REBUILT], "重建原图不一致")
     geometry = read(work / "geometry.json")
     require(geometry.get("mode") == "VIEWPORT" and geometry.get("objects"), "几何未有效求值")
     require(read(work / "comparison.json") == metrics(work, case["size"]), "复渲证据不符")

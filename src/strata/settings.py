@@ -16,12 +16,6 @@ DEFAULT_LOCK = "/tmp/base_gpu.lock"
 EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
 
 
-def channel_limit(value):
-    if type(value) is not int or not 0 <= value <= 255:
-        raise ValueError("max_channel_delta 需要 0 至 255 的整数")
-    return value
-
-
 def load(path, fields, *, optional=False):
     if optional and not path.exists():
         return {}
@@ -34,6 +28,7 @@ def load(path, fields, *, optional=False):
         for key, raw in table.items():
             name = fields[section][key]
             if name == "max_channel_delta":
+                from .still import channel_limit
                 channel_limit(raw)
             elif name in ("width", "height", "author_minutes", "review_minutes"):
                 if type(raw) is not int or raw <= 0:
@@ -47,10 +42,12 @@ def load(path, fields, *, optional=False):
 
 
 def resolve(args, *, pinned=None):
+    from .still import DEFAULT_CHANNEL_DELTA, channel_limit
     home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     machine = args.machine or home / "strata/machine.toml"
     values = {"effort": "high", "author_minutes": 60, "review_minutes": 20,
-              "max_channel_delta": 1, "gpu_lock": DEFAULT_LOCK, "codex": "codex", "blender": "blender"}
+              "max_channel_delta": DEFAULT_CHANNEL_DELTA, "gpu_lock": DEFAULT_LOCK,
+              "codex": "codex", "blender": "blender"}
     values.update(load(machine, MACHINE, optional=args.machine is None))
     values.update(load(args.project / "project.toml", PROJECT, optional=True))
     for key in ("model", "effort", "author_minutes", "review_minutes", "gpu_lock",

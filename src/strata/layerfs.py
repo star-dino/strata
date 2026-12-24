@@ -14,7 +14,7 @@ import tempfile
 import time
 
 from . import isolation
-from .casefiles import manifest, read, require, save, sha, staging, copy_files
+from .files import manifest, read, require, save, sha, staging, copy_files
 from .layerfs_worker import PROJECT
 
 

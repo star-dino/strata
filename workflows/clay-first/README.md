@@ -1,0 +1,1 @@
+Mandatory sequence within this session: complete all requested geometry as a lit neutral clay model before adding any color, textures, ink, or stylized shading. Render and inspect the complete clay model, and save it as studies/clay.blend with its preview in studies/clay.png. Only then apply the requested paper style to that model and deliver the final render.

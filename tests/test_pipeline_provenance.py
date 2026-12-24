@@ -51,6 +51,13 @@ class ProvenanceTests(unittest.TestCase):
             pipeline.main()
         return text.getvalue()
 
+    def author_with_probe(self, run, version):
+        pipeline.author(run, cf.load_case(run), "v0")
+        path = run / "v0/author/probe-1.json"
+        probe = cf.read(path)
+        probe["observed"] = ["/work", version, "11.0 2.0"]
+        path.write_text(json.dumps(probe))
+
     def test_environment_and_sanitized_provenance_export(self):
         pack_dir, digest = self.pack("ink-v1", "print('v1')")
         self.prepare(self.left)
@@ -130,6 +137,8 @@ class ProvenanceTests(unittest.TestCase):
         stale_model = json.loads(self.call("verify-provenance", out, "--model", "new-model", "--effort", "high", "--json"))
         self.assertEqual(stale_model["status"], "stale")
         self.assertEqual({m["field"] for m in stale_model["mismatches"]}, {"model", "effort"})
+        self.assertEqual(len(stale_model["mismatches"]), 2)
+        self.assertTrue(all("side" not in m for m in stale_model["mismatches"]))
 
         other_blender = _script(self.t.root / "other-blender/blender", "Blender 4.4.0")
         stale_blender = json.loads(self.call("verify-provenance", out, "--blender", other_blender, "--json"))
@@ -157,6 +166,79 @@ class ProvenanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "指纹"):
             self.call("verify-provenance", bad)
 
+    def test_observe_verifies_both_sides_against_one_live_environment(self):
+        old = self.pack("ink-v1", "print('v1')")
+        new = self.pack("ink-v2", "print('v2')")
+        other = self.pack("brush", "print('brush')", name="brush")
+        old_blender = _script(self.t.root / "other-blender/blender", "Blender 4.2.0")
+        with patch.object(provenance, "host_gpu", return_value="Legacy GPU"):
+            self.prepare(self.left, blender=old_blender, packs=[old, other],
+                         runtime_extra={"model": "old-model", "effort": "high"})
+        self.prepare(self.right, packs=[new])
+        for run, version in ((self.left, "codex-cli 0.179.0"), (self.right, "codex-cli 0.180.0")):
+            self.author_with_probe(run, version)
+        self.call("observe", self.root, self.left, self.right)
+        out = self.t.root / "provenance.json"
+        self.call("provenance", self.root, "--json", "--out", out)
+        raw_md = self.call("provenance", self.root)
+        self.assertIn("| Codex CLI | codex-cli 0.179.0 | codex-cli 0.180.0 |", raw_md)
+        self.assertNotIn("{'baseline':", raw_md)
+        for text in ("Legacy GPU", "old-model", "test-model", "Blender 4.2.0", old[1][:12], new[1][:12]):
+            self.assertIn(text, raw_md)
+
+        args = ("verify-provenance", out, "--pack", new[0], "--model", "test-model",
+                "--effort", "medium", "--codex", "codex", "--blender", self.blender)
+        result = json.loads(self.call(*args, "--json"))
+        left, right = result["sides"]["baseline"], result["sides"]["candidate"]
+        self.assertEqual((result["status"], left["status"], right["status"]), ("stale", "stale", "verified"))
+        self.assertEqual({m["side"] for m in result["mismatches"]}, {"baseline"})
+        fields = {"model", "effort", "gpu", "codex.version", "blender_version", "blender_sha256",
+                  "pack:ink.digest", "pack:ink.files"}
+        self.assertEqual({m["field"] for m in result["mismatches"]}, fields)
+        for field in fields:
+            self.assertEqual(left["checks"][field], "drift")
+            self.assertEqual(right["checks"][field], "match")
+        self.assertIn("baseline harness.codex.version codex-cli 0.179.0 -> codex-cli 0.180.0", self.call(*args))
+        with self.assertRaisesRegex(ValueError, "已过期"):
+            self.call(*args, "--strict")
+
+        host = json.loads(self.call("verify-provenance", out, "--json", "--strict"))
+        self.assertEqual(host["sides"]["baseline"]["status"], "env_changed")
+        self.assertEqual(host["sides"]["candidate"]["status"], "verified")
+        brush = json.loads(self.call("verify-provenance", out, "--pack", other[0], "--no-host", "--json", "--strict"))
+        self.assertEqual(brush["status"], "verified")
+        self.assertEqual(brush["sides"]["baseline"]["checks"]["pack:brush.digest"], "match")
+        self.assertEqual(brush["sides"]["candidate"]["checks"]["pack:brush.digest"], "not_applicable")
+
+    def test_observe_partial_probe_is_unknown_and_never_compared_as_dict(self):
+        for run in (self.left, self.right):
+            self.prepare(run)
+            self.author_with_probe(run, "" if run == self.left else "codex-cli 0.180.0")
+        self.call("observe", self.root, self.left, self.right)
+        card = json.loads(self.call("provenance", self.root, "--json"))
+        result = provenance.verify(card, codex="codex")
+        self.assertEqual(result["mismatches"], [])
+        self.assertEqual(result["sides"]["baseline"]["checks"]["codex.version"], "unknown")
+        self.assertEqual(result["sides"]["candidate"]["checks"]["codex.version"], "match")
+        for report in result["sides"].values():
+            self.assertEqual(report["checks"]["codex.sha256"], "unknown")
+        self.assertIn("缺证", provenance.verify_summary(result))
+        self.assertIn("| Codex CLI | 未知 | codex-cli 0.180.0 |", provenance.markdown(card))
+
+    def test_controlled_replacement_checks_only_the_target_package(self):
+        old = self.pack("ink-v1", "print('v1')")
+        new = self.pack("ink-v2", "print('v2')")
+        self.prepare(self.left, packs=[old])
+        self.prepare(self.right, packs=[new])
+        self.call("plan", self.root, self.left, self.right, "--variable", "file:ink/measure.py")
+        card = json.loads(self.call("provenance", self.root, "--json"))
+        result = provenance.verify(card, pack=new[0])
+        self.assertEqual(result["status"], "verified")
+        self.assertEqual(result["sides"]["baseline"]["checks"]["pack:ink.digest"], "not_applicable")
+        stale = provenance.verify(card, pack=old[0])
+        self.assertEqual(stale["status"], "stale")
+        self.assertEqual({m["side"] for m in stale["mismatches"]}, {"candidate"})
+
     def test_observe_legacy_case_without_environment_and_probe_fallback(self):
         self.prepare(self.left)
         self.prepare(self.right)
@@ -165,11 +247,7 @@ class ProvenanceTests(unittest.TestCase):
             case.pop("environment", None)
             (run / "case.json").write_text(json.dumps(case))
             (run / "case.sha256").write_text(cf.sha(run / "case.json"))
-            pipeline.author(run, cf.load_case(run), "v0")
-            probe_path = run / "v0/author/probe-1.json"
-            probe = cf.read(probe_path)
-            probe["observed"] = ["/work", "codex-cli 0.175.0", "11.0 2.0"]
-            probe_path.write_text(json.dumps(probe))
+            self.author_with_probe(run, "codex-cli 0.175.0")
 
         plan = json.loads(self.call("observe", self.root, self.left, self.right))
         self.assertIn("environment", plan["unverified"])

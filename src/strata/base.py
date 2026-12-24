@@ -4,7 +4,8 @@ import shutil
 
 from .isolation import REPO, digest_files
 
-RUNTIME = ("strata", "src/cli.py", "src/run.py", *(
+# 旧工单使用这套完整文件名核对冻结副本。新增运行文件只加入 RUNTIME。
+LEGACY_RUNTIME = ("strata", "src/cli.py", "src/run.py", *(
     "src/strata/" + name for name in """
     __init__.py base.py briefs.py capabilities.py casefiles.py checkpoint.py controller.py inspection.py
     cross_review.py experiment.py provenance.py trials.py usage.py
@@ -15,6 +16,9 @@ RUNTIME = ("strata", "src/cli.py", "src/run.py", *(
     tools/README.md tools/blender.sh tools/geometry.py tools/image.py tools/scene.py
     """.split()
 ))
+RUNTIME = (*LEGACY_RUNTIME, *("src/strata/" + name for name in (
+    "catalog.py", "codex.py", "files.py", "steps.py", "still.py", "workflow.py", "still_workflow.py"
+)))
 EXTRAS = """
 LICENSE AGENTS.md CONTRIBUTING.md README.md README.en.md
 docs/creative-review.md docs/compatibility.md docs/direction.md docs/workflows.md
@@ -24,7 +28,9 @@ tests/run_tests.sh tests/test_dispatch.py tests/test_dispatch_pack.py tests/test
 tests/test_pipeline.py tests/test_pipeline_capabilities.py tests/test_pipeline_pins.py tests/test_pipeline_view_render.py
 tests/test_pipeline_config.py tests/test_pipeline_checkpoint.py tests/test_pipeline_layerfs.py tests/test_tools.sh
 docs/experiments.md tests/test_pipeline_experiment.py tests/test_pipeline_cross_review.py tests/test_pipeline_provenance.py tests/test_pipeline_usage.py
-tests/test_isolation_experiment.py
+tests/test_isolation_experiment.py tests/test_isolation_steps.py tests/test_pipeline_still.py docs/steps.md
+tests/test_isolation_workflow.py tests/test_pipeline_workflow.py docs/workflow-ledger.md
+workflows/integration.toml workflows/clay-handoff.toml workflows/clay-first.toml workflows/clay-first/README.md
 tests/test_tools/fixture.py tests/test_tools/geometry_controls.py tests/test_tools/image_controls.py
 """.split()
 
@@ -44,7 +50,7 @@ def identity():
 
 
 def freeze(destination):
-    from .casefiles import manifest, require, staging
+    from .files import manifest, require, staging
 
     dest = destination.absolute()
     require(not dest.resolve().is_relative_to(REPO)
