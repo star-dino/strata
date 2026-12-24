@@ -15,7 +15,7 @@ def templates(*, scratch=False):
 Visual brief:
 {goal}
 
-""" + start + """ Use ref/ as visual references only. Build a genuine editable 3D scene, with no reference-image overlays or painted post-render fixes. Use only local assets, no network, external services or delegates.
+""" + start + """ Use ref/ as visual references only. Build a genuine editable 3D scene, with no reference-image overlays or painted post-render fixes. Build the eyes as independent 3D geometry rather than face-surface patches, with convex eye volume and clean lid wrap across front, 3/4, and profile. Use only local assets, no network, external services or delegates.
 Read tools/README.md. Always use bash tools/blender.sh for Blender (shared lock). Use CUDA only if the device check succeeds. For Python use uv run python (Pillow and NumPy installed).
 Deliver scene.blend with active camera and packed or relative resources, plus its full-size 8-bit RGB/RGBA render.png. Make it reproducible from a clean input copy with bash tools/blender.sh run src/build.py followed by bash tools/blender.sh render scene.blend render.png. Only src/*.py and src/*.json (including subfolders) travel with the scene. Keep study scripts in studies/ for local reuse outside the delivery. Keep the first render in studies/. Briefly narrate visible issues, changes and checks. Report what you verified and any limitations in Chinese.
 If present, read HANDOFF.md as prior author notes. Update or remove it at delivery. Only the next author receives this optional file.

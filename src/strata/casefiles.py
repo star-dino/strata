@@ -95,7 +95,7 @@ def _visual_input(path, model, exclude):
         r"(?ia)(?:/root/|/mnt/|/home/|/Users/|\.events\.jsonl|\.blend\b|\b(?:codex|repair\d*|subject-\w+)\b|"
         r"gpt-\d|https?://|作者身份|作者是|上轮评审|此前审核|上一版|上次审核|返修稿)", text),
         "视觉需求只能写画面目标，请移除身份、路径及历史审核线索")
-    return text, digest
+    return text, raw
 
 
 def engineering_key(refs, index):
@@ -224,8 +224,12 @@ def prepare(project, run, brief, refs, base, size, blender, runtime, *, delivery
             shutil.copyfile(path, inputs / name)
             refs_map[name] = str(path.resolve())
         files = manifest(inputs)
+        # 仅主持端留存原文。换行、BOM 和尾空白不随可见文本的规范化丢失。
+        originals = temp / "requirements"
+        originals.mkdir(mode=0o700)
         extra = {}
         if delivery is not None:
+            (originals / "delivery.txt").write_bytes(data)
             extra["delivery_sha256"] = hashlib.sha256(data).hexdigest()
         if camera:
             (temp / "inspection-source").mkdir()
@@ -240,9 +244,13 @@ def prepare(project, run, brief, refs, base, size, blender, runtime, *, delivery
         if packs or style is not None:
             from .capabilities import freeze
             extra["capabilities"] = freeze(packs or (), temp / "author-input", files, templates, style=style)
+            if style:
+                extra["style"] = style
         private = {h for r in extra.get("capabilities", []) for h in r["files"].values()}
         private.update(extra[k] for k in ("review_camera_sha256", "delivery_sha256") if k in extra)
-        goal, extra["brief_sha256"] = _visual_input(brief, runtime["model"], private)
+        goal, raw = _visual_input(brief, runtime["model"], private)
+        (originals / "brief.txt").write_bytes(raw)
+        extra["brief_sha256"] = hashlib.sha256(raw).hexdigest()
         if indices:
             selected = [{"key": engineering_key(refs_map, i), "file": f"ref/{i:03d}.png"} for i in indices]
             if len(selected) == 1:

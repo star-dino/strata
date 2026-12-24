@@ -1,0 +1,101 @@
+# 验证一项能力
+
+要决定下次是否继续加载一份工具包，先查已有执行记录。能用本地测试确认的脚本行为，直接用本地测试。需要检验模型会不会使用它、用了以后能否保留原稿优点时，再开两份独立工单。
+
+`./strata experiment` 目前比较两份 Blender 静帧工单的 **v0 初稿**。其中只有 `compare` 会派发模型。常规 `draft` 和 `review` 仍会分别启动制作和审核。所有目录都留在仓外，原始事件、会话、映射和实验报告只供本机核对。
+
+## 先看已有记录
+
+```bash
+./strata experiment usage "$RUN" v0
+./strata experiment usage "$RUN" v1 --role engineering
+./strata experiment observe "$WORK/retrospective" "$OLD" "$NEW"
+./strata experiment report "$WORK/retrospective"
+```
+
+`usage` 核对一次角色任务的所有尝试，默认看作者，也能按 `visual`、`engineering`、`compare` 查看同一工单中已有的审核。每次尝试都要能复核收据，包括服务故障和重试。`observe` 给两份已派发的初稿建立独立的回顾目录，不给原工单补写记录。报告列出不同的输入、起点和任务。旧工单缺失的原文摘要保持未知。不同目标的作品可以回顾，不能配成盲评。
+
+## 在制作之前锁定对照
+
+以下示例沿用[快速开始](../README.md#快速开始)的 Bash 环境、项目和本机配置。两份新工单使用同一底模和参考图。候选组单独选用内置画纸指南。
+
+```bash
+LEFT="$WORK/plain"
+RIGHT="$WORK/paper"
+PAIR="$WORK/check-paper"
+./strata prepare "$PROJECT" "$LEFT"
+./strata prepare "$PROJECT" "$RIGHT" --style gufeng-paper
+./strata experiment check "$LEFT" "$RIGHT" --variable pack:gufeng-paper
+./strata experiment plan "$PAIR" "$LEFT" "$RIGHT" --variable pack:gufeng-paper
+./strata draft "$LEFT" --dry-run
+./strata draft "$RIGHT" --dry-run
+./strata experiment report "$PAIR"
+```
+
+`check` 只读。`plan` 再做一次核验，将计划写入新目录，在两份工单中分别登记指针和封签。只给未分配的初稿登记一次。可以跳过单独的 `check`。预览后仍需显式派发。若要换方案，请保留旧工单，另建新单。
+
+| 唯一变量 | 使用场景 | 允许的变化 |
+| --- | --- | --- |
+| `repeat` | 看相同输入下独立制作的波动 | 两边配置和输入完全相同 |
+| `pack:ink` | 评估一个包的整体效果 | 加入或撤去名为 ink 的包，或在相同位置替换它的版本。包名、类型和绑定在版本替换时保持一致 |
+| `file:ink/measure.py` | 只测一份脚本或一份标注数据 | 两边选取同名包，只有指定的包内文件可变，其他文件、包用途和入口不变 |
+
+风格指南也按包名选取。验证一句提示可把它放入单独的作者指南，保持需求和交付原文不动。比较整个包时，包内可能同时换了脚本和说明，结论只适用于整包。比较单个文件时也需要人工查看文件差异，确认只改了预定的内容。坐标、标注和造型工具分包存放，避免一起更换。
+
+**两组接手同一份源码时**，用同一目录的源码和交接分别给两单做 `checkpoint save`。在上述 `check` 和 `plan` 两条命令中都加上 `--checkpoints "$STAGE_L" "$STAGE_R"`，并在预览和正式 `draft` 时分别加 `--checkpoint "$STAGE_L"` 或 `--checkpoint "$STAGE_R"`。两份快照各自绑定工单，提供给作者的源码和交接必须逐字节相同。
+
+- 建单后，主持端的 `requirements/` 保存原始需求及可选交付说明。换行或末尾空白的变化也会导致严格核验失败。两者的原件、登记和封签均不挂入作者工作区。
+- 预案核对运行基座、Blender、隔离环境内实际使用的 Codex 可执行文件、模型与推理强度、时限、分辨率、LayerFS 配置、底模、参考图、标注包、审核机位、重建容差及任务模板。作者任务摘要只将生成的截止时间替换为占位符。选包引起的入口文案由程序重新计算。
+- 初稿预览、首次派发和自动重试都复核登记。冻结输入、计划、原文、指定起点或实际运行构建不符会停止。历史校验依赖原路径，请保留原工单和建单时的代码。计划摘要用于检查文件一致性，不提供第三方签名或远程模型版本证明。
+- 同一模型每次也可能有差异。相同参考图、底模或同一份阶段源码意味着共享起点。两份独立续作不能证明从零定形时也会出现同一效果。
+
+## 制作并匿名比较
+
+```bash
+./strata draft "$LEFT"
+./strata draft "$RIGHT"
+./strata experiment compare "$PAIR"
+./strata experiment report "$PAIR" --json
+```
+
+`compare` 也接受 `observe` 生成的目录。两边都要有完整的初稿快照，公开目标、参考图和顺序、尺寸、审核模板与机位、审核模型、推理强度、CLI 配置和时限必须相符。已核验的附图可以复用。尚未生成的审核视角会按冻结脚本在实验目录中补渲。
+
+审核员只收到相同的公开画面目标、重新编码并随机标记的 A/B 图片、参考图和指定附图。作者的源码、日志、用量、人评和映射不随图发放。报告核验后，主持端将损失项对应回 `baseline` 或 `candidate`。状态 `complete` 表示报告完整，`incomplete` 表示有缺证。报告中的检查名单来自审核员自报，看图事件数不能证明逐张读过。
+
+同一目录再次运行 `compare` 会复验已有结果。一次可识别的暂态故障可在原时限内重试。跨工单比较不写入任一工单的裁决。需要工程验收时，另行执行两边的 `./strata review "$LEFT" v0` 和 `./strata review "$RIGHT" v0`，报告将核对已有的常规裁决及其复渲、重建差异。
+
+## 阅读用量与结果
+
+```bash
+./strata experiment report "$PAIR"
+./strata experiment report "$PAIR" --json --rates "$INPUT" "$CACHED" "$OUTPUT"
+```
+
+`--rates` 使用同一币种的每百万未缓存输入、缓存输入和输出单价，也可用于 `usage` 与 `record`。输入总数已含缓存，输出总数已含推理输出。估算按三项计费，缺价或缺用量显示未知。实际费用以服务商账单为准。
+
+`candidate_minus_baseline` 只计算两位作者的差值。每边的耗时是各次派发耗时之和。独立盲评用量单列。常规审核另用 `usage` 查询。失败尝试没有用量时，受影响的合计也保持未知。命令与工具事件分列，避免将同一动作重复相加。
+
+`command_mentions` 是命令中出现包路径的官方事件行号。`direct_calls` 只列能识别的直接脚本执行及退出码。复制、改写、复合命令和间接导入需要结合源码或 `capability report --study` 的收据核实。发放、提及、成功执行和作品改善是四种不同的证据。
+
+## 留下取舍依据
+
+以下为填写示例，请按实际结果修改。未收到人的选稿意见时省略 `--preference`。
+
+```bash
+./strata experiment record "$PAIR" --decision retest \
+  --scope '本次模型和画纸风格头稿' \
+  --reason '需要再看一次同配置复作的波动' \
+  --limitations '目前只有一对初稿，未核验其他角色'
+```
+
+`--decision` 可以选 `keep`、`optional`、`retest` 或 `retire`。`--preference` 可填 `baseline`、`candidate`、`tie` 或 `unknown`。每条记录追加到实验目录，绑定计划、当时的作者用量、交付和已有审核。后续可以增加证据。已有依据缺失或变动时，复核会报错。维护者意见不会改变审核结果、自动启用工具或删除旧包。
+
+## 离线复验
+
+```bash
+bash tests/run_tests.sh core
+bash tests/run_tests.sh pipeline
+STRATA_TEST_LAYERFS="$(command -v layerfs)" bash tests/run_tests.sh isolation
+```
+
+最后一组需要 Linux 隔离权限和完整的 LayerFS 安装。它以离线 CLI 替身检查两个作者工作区、独立历史、匿名比较和重复核验，不登录模型服务。

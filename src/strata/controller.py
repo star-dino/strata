@@ -10,7 +10,7 @@ from .casefiles import read, require
 from .jobs import utc
 
 INSTRUCTIONS = """You are the persistent research lead. Use subagents for independent work that can proceed in parallel. Give each a distinct scope, then check and integrate the results yourself. Keep tightly coupled work local.
-Use prior findings in /work, choose the next experiment within the task and budget, and record decisions and unresolved questions in /work/HANDOFF.md. Honor pauses and stop at the deadline. Use the separate isolated workflow for blind reviews. Never treat a subagent as a blind reviewer."""
+Use prior findings in /work, check existing evidence before requesting new dispatches, keep proposed controlled experiments strictly single-variable (noting any expected reproducibility tolerance), and record decisions and unresolved questions in /work/HANDOFF.md. Honor pauses and stop at the deadline. Use the separate isolated workflow for blind reviews. Never treat a subagent as a blind reviewer."""
 
 
 def configure(parser):

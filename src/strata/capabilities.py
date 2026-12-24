@@ -113,6 +113,22 @@ def selected(records, inputs):
     return files
 
 
+def author_suffix(records, style):
+    """生成唯一允许随选包变化的任务文字。"""
+    if not records:
+        return ""
+    text = ""
+    if style:
+        guide, *records = records
+        require(style in STYLES and guide["name"] == style and guide["kind"] == "guide",
+                "风格与作者清单不符")
+        text = f"\nRead {prefix(guide)}README.md before choosing materials and linework."
+    entries = [prefix(r) + KINDS[r["kind"]][1] for r in records]
+    if entries:
+        text += "\nAuthor resources for this task: " + ", ".join(entries) + "."
+    return text + " Keep studies separate. The clean build has no author resources."
+
+
 def freeze(packs, root, inputs, templates, *, style=None):
     resources = []
     if style is not None:
@@ -122,21 +138,16 @@ def freeze(packs, root, inputs, templates, *, style=None):
         guide = dict(name=style, kind="guide", purpose=STYLES[style],
                      files={"README.md": sha(source / "README.md")}, bind={})
         resources.append((source, guide))
-        templates["author"] += f"\nRead {prefix(guide)}README.md before choosing materials and linework."
-    entries = []
     for folder, digest in packs:
         record = inspect(Path(folder))
         require(_digest(record) == digest, f"所选能力的摘要不符 {folder}")
         resources.append((Path(folder) / "payload", record))
-        entries.append(prefix(record) + KINDS[record["kind"]][1])
     records = [record for _, record in resources]
     expected = selected(records, inputs)
     for source, record in resources:
         copy_files(source, root / prefix(record), record["files"])
     require(manifest(root) == expected, "能力副本不符")
-    if entries:
-        templates["author"] += "\nAuthor resources for this task: " + ", ".join(entries) + "."
-    templates["author"] += " Keep studies separate. The clean build has no author resources."
+    templates["author"] += author_suffix(records, style)
     return records
 
 

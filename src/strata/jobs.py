@@ -24,8 +24,14 @@ def new_job(folder, role, case):
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "clock.json"
     if not path.exists():
-        save(path, {"role": role, "started": time.time(), "limit": limit(role, case),
-                    "base_sha256": base.identity(), "retain_session": True})
+        record = {"role": role, "started": time.time(), "limit": limit(role, case),
+                  "base_sha256": base.identity(), "retain_session": True}
+        if role == "author" and folder.parent.name == "v0":
+            from .trials import LINK
+            link = folder.parent.parent / LINK
+            if link.exists() or link.is_symlink():
+                record["experiment_sha256"] = read(link)["sha256"]
+        save(path, record)
     return deadline_for(folder, role, case)
 
 
@@ -257,6 +263,13 @@ def launch(folder, role, work, case, prompt, deadline, cancel=None, *, expected)
                     require({k: v for k, v in probe["retry_files"].items()
                              if not k.startswith("studies/")} == expected,
                             "临时故障后作者交接或工作文件已变动，停止自动重试")
+            if role == "author" and folder.parent.name == "v0":
+                from . import briefs, trials
+                task = read(folder.parent / "task.json")
+                planned = trials.guard(folder.parent.parent, case, task)
+                require(planned == read(folder / "clock.json").get("experiment_sha256")
+                        and prompt == briefs.author_prompt(case, task, utc(deadline)),
+                        "派发前预案或任务已变动")
             config = case["runtime"].get("layerfs") if role == "author" else None
             history = folder / f"history-{number}"
             with isolation.session_directory(folder / f"session-{number}", role) as session:

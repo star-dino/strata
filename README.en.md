@@ -139,6 +139,8 @@ The draft and revision previews report `brief_sha256` and `delivery_sha256` for 
 
 Open `$RUN/v0/snapshot/render.png` to see the image, then read `$RUN/v0/result.md`. For programmatic access, read `decision.json` alongside the report.
 
+To study how authors reassess their own work, preserve the initial answer and resume the original thread ID in an isolated copy of its session and working files. Record subsequent events separately. Fresh reviewers only test independent assessment. Keep session files, raw logs and follow-ups local and out of deliverables, author inputs and review packages.
+
 ```text
 run-001/
 ├── case.json                   # Model, time limits, paths, and role templates

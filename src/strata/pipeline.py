@@ -13,11 +13,13 @@ from . import capabilities
 from . import checkpoint
 from . import controller
 from . import dispatch
+from . import experiment
 from . import isolation
 from . import jobs
 from . import layerfs
 from . import library
 from . import settings
+from . import trials
 from .isolation import REPO, session_file
 from .casefiles import (HANDOFF, VERSIONS, author_files, copy_files, engineering_copies, load_case, manifest,
                         prepare, read, require, save, sha, snapshot, staging, visual_text)
@@ -121,6 +123,7 @@ def author(run, case, version, change=None, *, recover=False, stage=None, dry_ru
         task, inherited = _repair_task(run, case, index, change, author_note)
     else:
         task, inherited = _draft_task(run, case, stage)
+        trials.guard(run, case, task)
     extra = capabilities.author_files(case)
     expected = {**case["inputs"], **extra, **inherited}
     if dry_run:
@@ -258,6 +261,7 @@ def main():
     parser = argparse.ArgumentParser(prog="strata")
     commands = parser.add_subparsers(dest="cmd", required=True)
     capabilities.configure(commands.add_parser("capability", help="制作能力包和发放核对"))
+    experiment.configure(commands.add_parser("experiment", help="单变量预检与跨工单比较"))
     controller.configure(commands.add_parser("controller", help="启动或续接研发主控"))
     layerfs.configure(commands.add_parser("history", help="实验性作者历史"))
     code = commands.add_parser("base", help="查看或冻结当前基座")
@@ -314,6 +318,8 @@ def main():
             command.add_argument("--author-note", type=Path, action=capabilities.SinglePath,
                                  help="仅给本轮返修作者的看稿反馈，不改变审核目标")
     args = parser.parse_args()
+    if args.cmd == "experiment":
+        return experiment.run(args)
     if args.cmd == "capability":
         return capabilities.run(args)
     if args.cmd == "history":

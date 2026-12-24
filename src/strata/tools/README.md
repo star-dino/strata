@@ -11,7 +11,7 @@ uv run python tools/image.py render.png --size 1600x1600 --compare proof.png
 uv run python tools/image.py render.png --crop 250 300 500 400 --out detail.png
 ```
 
-Replace the example size with the brief's size. In a fresh external environment use `uv run tools/image.py` to provision Pillow. Crop coordinates are top-left X, Y, width, height in pixels. Inspect the original at 1:1. Differences include alpha and need interpretation.
+Replace the example size with the brief's size. In a fresh external environment use `uv run tools/image.py` to provision Pillow. Crop coordinates are top-left X, Y, width, height in pixels. Inspect the original at 1:1. Differences include alpha and need interpretation. Keep builds deterministic (fixed seeds, no post-render edits or unbundled `studies/` dependencies): engineering review auto-flags a P1 revision if `proof.png` or `rebuilt.png` exceeds the run's `max_channel_delta` (default `1/255` across all RGBA pixels).
 
 - `run` passes any extra arguments after Blender's `--`. Use `Path.cwd()` for project paths. To inspect a saved scene in a custom script, call `bpy.ops.wm.open_mainfile(filepath=str(Path("scene.blend").resolve()))`.
 - `render` uses the saved camera and frame at 100% with borders off. Save an 8-bit RGB or RGBA PNG setup. Use new names for reports, proof images and crops.

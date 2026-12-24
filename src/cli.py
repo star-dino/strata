@@ -17,6 +17,7 @@ def main():
     parser = argparse.ArgumentParser(prog="strata", description="Strata 项目工具")
     commands = parser.add_subparsers(dest="cmd", required=True)
     actions = {"prepare": "冻结静帧输入", "draft": "派发初稿", "review": "独立审核指定版本",
+               "experiment": "锁定单变量、跨工单盲评、核算用量与记录取舍",
                "repair": "新会话返修", "status": "复核派发与结论", "reproduce": "不派发模型，独立复渲和重建",
                "library": "本地存入作品、记录人评和查找原图",
                "capability": "按任务选取作者工具、技能和经验材料",

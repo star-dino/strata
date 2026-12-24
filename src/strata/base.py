@@ -7,6 +7,7 @@ from .isolation import REPO, digest_files
 RUNTIME = ("strata", "src/cli.py", "src/run.py", *(
     "src/strata/" + name for name in """
     __init__.py base.py briefs.py capabilities.py casefiles.py checkpoint.py controller.py inspection.py
+    cross_review.py experiment.py trials.py usage.py
     layerfs.py layerfs_gate.py layerfs_worker.py layerfs-worker.sh layerfs-hooks.json
     isolation.py jobs.py library.py pipeline.py report.schema.json review_views.py reviews.py sandbox.sh settings.py
     core/AGENTS.template.md core/TOOLS.template.md
@@ -22,6 +23,8 @@ src/strata/styles/gufeng-paper/README.md src/strata/styles/gufeng-paper/CREDITS.
 tests/run_tests.sh tests/test_dispatch.py tests/test_dispatch_pack.py tests/test_dispatch_views.py tests/test_isolation.py tests/test_isolation_controller.py
 tests/test_pipeline.py tests/test_pipeline_capabilities.py tests/test_pipeline_pins.py tests/test_pipeline_view_render.py
 tests/test_pipeline_config.py tests/test_pipeline_checkpoint.py tests/test_pipeline_layerfs.py tests/test_tools.sh
+docs/experiments.md tests/test_pipeline_experiment.py tests/test_pipeline_cross_review.py tests/test_pipeline_usage.py
+tests/test_isolation_experiment.py
 tests/test_tools/fixture.py tests/test_tools/geometry_controls.py tests/test_tools/image_controls.py
 """.split()
 
