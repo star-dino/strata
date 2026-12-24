@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import time
 
-from . import capabilities, trials
+from . import capabilities, provenance, settings, trials
 from .casefiles import VERSIONS, load_case, read, require, save, sha
 
 POLICIES = {"keep": "保留", "optional": "按需使用", "retest": "待复验", "retire": "退役"}
@@ -20,6 +20,8 @@ def configure(parser):
         ("compare", "向独立会话派发一次跨工单匿名比较，已有结论则复验"),
         ("report", "复核两份初稿、盲评和取舍记录"),
         ("record", "追加一条维护者的适用范围和取舍"),
+        ("provenance", "导出不含本地路径的环境、模型与 Harness 复现声明"),
+        ("verify-provenance", "核对复现声明相对当前能力包、模型与 Harness 是否已过期"),
         ("usage", "核算单份工单的派发与工具使用"),
     ]:
         p = sub.add_parser(key, help=help_text)
@@ -27,6 +29,20 @@ def configure(parser):
             p.add_argument("run", type=Path)
             p.add_argument("version", choices=VERSIONS)
             p.add_argument("--role", default="author", choices=["author", "visual", "engineering", "compare"])
+        elif key == "verify-provenance":
+            p.add_argument("file", type=Path, help="由 provenance --json 导出的 JSON 复现声明")
+            p.add_argument("--pack", type=Path, action=capabilities.SinglePath, help="核对当前能力包是否改动")
+            p.add_argument("--model", help="核对当前模型 ID")
+            p.add_argument("--effort", choices=settings.EFFORTS, help="核对当前推理强度")
+            p.add_argument("--blender", help="核对当前 Blender 可执行文件")
+            p.add_argument("--codex", help="核对当前 Codex CLI 命令名或路径")
+            history = p.add_mutually_exclusive_group()
+            history.add_argument("--layerfs", type=Path, action=capabilities.SinglePath,
+                                 help="核对当前 LayerFS 可执行文件")
+            history.add_argument("--no-layerfs", action="store_true", help="按关闭 LayerFS 核对")
+            p.add_argument("--no-host", action="store_true", help="跳过 OS/Python/GPU 宿主差异提示")
+            p.add_argument("--json", action="store_true", help="输出结构化核验结果")
+            p.add_argument("--strict", action="store_true", help="检测到核心变化（stale）时返回失败")
         elif key != "check":
             p.add_argument("root", type=Path, help="仓外独立实验目录")
         if key in ("check", "plan", "observe"):
@@ -37,11 +53,14 @@ def configure(parser):
                            help="repeat、pack:名称 或 file:名称/包内相对路径")
             p.add_argument("--checkpoints", nargs=2, type=Path, action=capabilities.SinglePath,
                            metavar=("LEFT", "RIGHT"), help="绑定各自工单且源码和交接相同的阶段快照")
-        if key in ("usage", "report", "record"):
+        if key in ("usage", "report", "record", "provenance"):
             p.add_argument("--rates", nargs=3, type=float, metavar=("INPUT", "CACHED", "OUTPUT"),
                            help="每百万未缓存输入、缓存输入、输出的同币种单价")
-        if key == "report":
-            p.add_argument("--json", action="store_true", help="显示逐次用量和所有核验结果")
+        if key in ("report", "provenance"):
+            p.add_argument("--json", action="store_true", help="输出结构化 JSON")
+        if key == "provenance":
+            p.add_argument("--out", type=Path, action=capabilities.SinglePath,
+                           help="将脱敏声明写入新文件（不覆盖已有文件）")
         if key == "record":
             p.add_argument("--decision", choices=POLICIES, required=True)
             for name in ("scope", "reason", "limitations"):
@@ -219,6 +238,20 @@ def run(args):
         run = args.run.resolve()
         require(not dispatch_busy(run), "派发中，请稍后核算")
         result = usage.collect(run / args.version / args.role, args.role, load_case(run), rates)
+    elif args.action == "verify-provenance":
+        card = read(args.file)
+        result = provenance.verify(
+            card, pack=args.pack, model=args.model, effort=args.effort,
+            blender=args.blender, codex=args.codex, layerfs_bin=args.layerfs,
+            no_layerfs=args.no_layerfs, check_host=not args.no_host,
+        )
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
+        else:
+            print(provenance.verify_summary(result), end="")
+        if args.strict and result["status"] == "stale":
+            raise ValueError("复现声明已过期，请按当前能力包、模型或 Harness 重新复验")
+        return
     elif args.action in ("check", "plan", "observe"):
         root = None if args.action == "check" else args.root.expanduser().resolve()
         variable = getattr(args, "variable", None)
@@ -251,6 +284,20 @@ def run(args):
                 result = report(root, rates, loaded=loaded)
                 if args.action == "record":
                     return record(root, args, result)
+                if args.action == "provenance":
+                    card = provenance.build(result, cases, runs)
+                    text = (json.dumps(card, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+                            if args.json else provenance.markdown(card))
+                    if args.out is not None:
+                        dest = args.out.absolute()
+                        require(not dest.exists() and not dest.is_symlink(), f"目标已存在，未覆盖 {dest}")
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        with dest.open("x", encoding="utf-8") as stream:
+                            stream.write(text)
+                        print(f"已导出脱敏复现声明 {dest}")
+                        return
+                    print(text, end="")
+                    return
                 if not args.json:
                     return summary(result)
     print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))

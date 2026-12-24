@@ -90,6 +90,30 @@ PAIR="$WORK/check-paper"
 
 `--decision` 可以选 `keep`、`optional`、`retest` 或 `retire`。`--preference` 可填 `baseline`、`candidate`、`tie` 或 `unknown`。每条记录追加到实验目录，绑定计划、当时的作者用量、交付和已有审核。后续可以增加证据。已有依据缺失或变动时，复核会报错。维护者意见不会改变审核结果、自动启用工具或删除旧包。
 
+## 导出与核验复现标记（环境 + 模型 + Harness）
+
+`plan.json` 与 `record-*.json` 包含本机路径，只留在本机核对。要把一次实验结论附在能力包、文档或 PR 中供他人复现，可导出**脱敏复现声明**：
+
+```bash
+./strata experiment provenance "$PAIR"
+./strata experiment provenance "$PAIR" --json --out "$WORK/provenance.json"
+```
+
+声明不包含本机路径、线程 ID 或需求原文，固定记录四类信息与校验指纹：
+- **环境**：OS / 架构、Python、GPU 与驱动、Blender 版本及二进制摘要、分辨率与 `max_channel_delta`。
+- **模型**：配置的模型 ID / 推理强度，以及事件流实际回报的 `model_evidence`。
+- **Harness**：Strata `git commit` 与 `base_sha256`、Codex CLI 版本 / 摘要 / 隔离参数、LayerFS 开关与版本摘要、时限及原文摘要。
+- **测试对象与结论**：被测能力包（工具 / 提示词 / Skill）的摘要及变更文件前后哈希、常规审核与重建差、用量差、盲评摘要及最新取舍。
+
+当工具脚本、提示词、模型或 Harness 更新时，用 `verify-provenance` 核对旧结论是否已经过期：
+
+```bash
+./strata experiment verify-provenance "$WORK/provenance.json" \
+  --pack "$PACK_DIR" --model "$MODEL" --effort high --codex codex --strict
+```
+
+核验返回三种状态：`verified`（全部匹配）、`env_changed`（核心一致，仅跨机 OS/Python/GPU 不同，提示复现注意事项，可加 `--no-host` 忽略）、`stale`（能力包文件、模型、推理强度、Strata 基座、Codex、Blender 或 LayerFS 发生变化，需重新复验；加 `--strict` 时直接失败）。
+
 ## 离线复验
 
 ```bash

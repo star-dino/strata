@@ -264,11 +264,14 @@ def prepare(project, run, brief, refs, base, size, blender, runtime, *, delivery
             templates["files"]["engineering"] += ", plus " + ", ".join(r["file"] for r in selected)
         if pinned:
             require(files[asset] == pinned["sha256"], "底模副本与登记摘要不符")
+        from . import provenance
+        identity = codebase.identity()
         save(temp / "case.json", {
             **extra,
             **({"pinned_base": pinned} if pinned else {}),
             "runtime": runtime, "templates": templates,
-            "base_sha256": codebase.identity(),
+            "base_sha256": identity,
+            "environment": provenance.case_environment(blender, runtime, identity),
             "goal": goal, "size": list(map(int, size.split("x"))), "asset": asset,
             "origin": str(base.resolve()) if asset else None, "references": refs_map,
             "blender": str(blender.resolve().parent), "blender_sha256": sha(blender),

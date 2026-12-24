@@ -1,0 +1,182 @@
+"""环境、模型与 Harness 标记采集、脱敏复现声明导出与过期核验测试。"""
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+import sys
+import unittest
+from unittest.mock import patch
+
+import test_pipeline
+from strata import base, capabilities, casefiles as cf, isolation, pipeline, provenance, reviews, trials
+
+
+def _script(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/usr/bin/env bash\necho {text!r}\n")
+    path.chmod(0o755)
+    return path
+
+
+class ProvenanceTests(unittest.TestCase):
+    def setUp(self):
+        t = self.t = test_pipeline.Trial()
+        self.addCleanup(t.doCleanups)
+        t.setUp()
+        self.blender = _script(t.root / "real-blender/blender", "Blender 4.3.2")
+        self.cli = t.root / "real-cli"
+        self.codex = _script(self.cli / "bin/codex", "codex-cli 0.180.0")
+        self.enterContext(patch.object(isolation, "runtime", return_value=self.cli))
+        self.enterContext(patch.object(provenance, "host_gpu", return_value="Mock GPU (driver 560.00)"))
+        self.left = t.root / "baseline"
+        self.right = t.root / "candidate"
+        self.root = t.root / "exp"
+
+    def prepare(self, run, *, blender=None, runtime_extra=None, **options):
+        runtime = dict(self.t.opts[-1], **(runtime_extra or {}))
+        cf.prepare(self.t.opts[0], run, self.t.opts[2], self.t.opts[3], self.t.opts[4],
+                   self.t.opts[5], blender or self.blender, runtime, **options)
+
+    def pack(self, label, script, doc="Read guide.", name="ink"):
+        src = self.t.root / f"{label}-src"
+        dst = self.t.root / label
+        src.mkdir()
+        (src / "README.md").write_text(doc)
+        (src / "measure.py").write_text(script)
+        digest = capabilities.pack(src, dst, name, "tool", "测量工具", ["README.md", "measure.py"], [])
+        return (dst, digest)
+
+    def call(self, *args):
+        with patch.object(sys, "argv", ["strata", "experiment", *map(str, args)]), \
+                redirect_stdout(StringIO()) as text:
+            pipeline.main()
+        return text.getvalue()
+
+    def test_environment_and_sanitized_provenance_export(self):
+        pack_dir, digest = self.pack("ink-v1", "print('v1')")
+        self.prepare(self.left)
+        self.prepare(self.right, packs=[(pack_dir, digest)])
+        case = cf.load_case(self.right)
+        self.assertEqual(case["environment"]["blender_version"], "Blender 4.3.2")
+        self.assertEqual(case["environment"]["gpu"], "Mock GPU (driver 560.00)")
+        self.assertIsNotNone(case["environment"]["python"])
+
+        plan = json.loads(self.call("plan", self.root, self.left, self.right, "--variable", "pack:ink"))
+        self.assertEqual(plan["codex_version"], "codex-cli 0.180.0")
+        self.assertEqual(plan["codex_flags"], list(isolation.CODEX[1:]))
+
+        for run in (self.left, self.right):
+            pipeline.author(run, cf.load_case(run), "v0")
+        reviews.review(self.right / "v0", cf.load_case(self.right))
+        self.call("compare", self.root)
+        self.call("record", self.root, "--decision", "keep", "--preference", "candidate",
+                  "--scope", "单测角色头稿", "--reason", "盲评与重建通过", "--limitations", "仅单次试验")
+
+        raw_json = self.call("provenance", self.root, "--json")
+        raw_md = self.call("provenance", self.root)
+        card = json.loads(raw_json)
+        self.assertEqual(card["kind"], provenance.KIND)
+        self.assertEqual(card["environment"]["blender_version"], "Blender 4.3.2")
+        self.assertEqual(card["model"]["configured"], {"model": "test-model", "effort": "medium"})
+        self.assertEqual(card["harness"]["codex"]["version"], "codex-cli 0.180.0")
+        self.assertEqual(card["capabilities"]["subject"]["name"], "ink")
+        self.assertEqual(card["capabilities"]["subject"]["candidate_digest"], digest)
+        self.assertEqual(card["outcome"]["latest_record"]["decision"], "keep")
+        self.assertIn("Blender 4.3.2", raw_md)
+        self.assertIn("codex-cli 0.180.0", raw_md)
+        self.assertIn("Mock GPU (driver 560.00)", raw_md)
+
+        # 脱敏检查：不含任何本地路径、需求原文或线程 ID。
+        for secret in (str(self.t.root), str(self.left), str(self.right), str(self.root),
+                       str(self.blender), str(self.cli), "画面目标"):
+            self.assertNotIn(secret, raw_json)
+            self.assertNotIn(secret, raw_md)
+
+        out = self.t.root / "exported/provenance.json"
+        self.call("provenance", self.root, "--json", "--out", out)
+        self.assertEqual(json.loads(out.read_text()), card)
+        with self.assertRaisesRegex(ValueError, "已存在"):
+            self.call("provenance", self.root, "--json", "--out", out)
+
+    def test_verify_provenance_detects_pack_model_harness_and_env_drift(self):
+        pack_v1, digest_v1 = self.pack("ink-v1", "print('v1')")
+        pack_v2, _ = self.pack("ink-v2", "print('v2')")
+        self.prepare(self.left)
+        self.prepare(self.right, packs=[(pack_v1, digest_v1)])
+        self.call("plan", self.root, self.left, self.right, "--variable", "pack:ink")
+        for run in (self.left, self.right):
+            pipeline.author(run, cf.load_case(run), "v0")
+        out = self.t.root / "provenance.json"
+        self.call("provenance", self.root, "--json", "--out", out)
+
+        # 全部匹配 -> verified
+        ok = json.loads(self.call(
+            "verify-provenance", out, "--pack", pack_v1, "--model", "test-model",
+            "--effort", "medium", "--blender", self.blender, "--codex", "codex",
+            "--no-layerfs", "--json", "--strict",
+        ))
+        self.assertEqual(ok["status"], "verified")
+        self.assertEqual(ok["mismatches"], [])
+
+        # 工具脚本更新 -> stale，且 --strict 报错
+        stale_pack = json.loads(self.call("verify-provenance", out, "--pack", pack_v2, "--json"))
+        self.assertEqual(stale_pack["status"], "stale")
+        fields = {m["field"] for m in stale_pack["mismatches"]}
+        self.assertIn("pack:ink.digest", fields)
+        self.assertIn("pack:ink.files", fields)
+        with self.assertRaisesRegex(ValueError, "已过期"):
+            self.call("verify-provenance", out, "--pack", pack_v2, "--strict")
+
+        # 模型/推理强度/Blender/Codex/Strata 变化均标为 stale
+        stale_model = json.loads(self.call("verify-provenance", out, "--model", "new-model", "--effort", "high", "--json"))
+        self.assertEqual(stale_model["status"], "stale")
+        self.assertEqual({m["field"] for m in stale_model["mismatches"]}, {"model", "effort"})
+
+        other_blender = _script(self.t.root / "other-blender/blender", "Blender 4.4.0")
+        stale_blender = json.loads(self.call("verify-provenance", out, "--blender", other_blender, "--json"))
+        self.assertEqual(stale_blender["status"], "stale")
+        self.assertTrue(any(m["field"] == "blender_version" for m in stale_blender["mismatches"]))
+
+        with patch.object(base, "identity", return_value="0" * 64):
+            stale_base = json.loads(self.call("verify-provenance", out, "--json"))
+            self.assertEqual(stale_base["status"], "stale")
+            self.assertTrue(any(m["field"] == "strata.base_sha256" for m in stale_base["mismatches"]))
+
+        # 仅宿主 GPU 变化（跨机复现）-> env_changed，不触发 --strict 过期错误
+        with patch.object(provenance, "host_gpu", return_value="Another GPU (driver 570.00)"):
+            cross = json.loads(self.call("verify-provenance", out, "--pack", pack_v1, "--json", "--strict"))
+            self.assertEqual(cross["status"], "env_changed")
+            self.assertEqual(cross["mismatches"][0]["severity"], "env_diff")
+            ignored = json.loads(self.call("verify-provenance", out, "--pack", pack_v1, "--no-host", "--json"))
+            self.assertEqual(ignored["status"], "verified")
+
+        # 篡改声明文件会被指纹拦截
+        tampered = json.loads(out.read_text())
+        tampered["model"]["configured"]["model"] = "forged"
+        bad = self.t.root / "bad.json"
+        bad.write_text(json.dumps(tampered))
+        with self.assertRaisesRegex(ValueError, "指纹"):
+            self.call("verify-provenance", bad)
+
+    def test_observe_legacy_case_without_environment_and_probe_fallback(self):
+        self.prepare(self.left)
+        self.prepare(self.right)
+        for run in (self.left, self.right):
+            case = cf.read(run / "case.json")
+            case.pop("environment", None)
+            (run / "case.json").write_text(json.dumps(case))
+            (run / "case.sha256").write_text(cf.sha(run / "case.json"))
+            pipeline.author(run, cf.load_case(run), "v0")
+            probe_path = run / "v0/author/probe-1.json"
+            probe = cf.read(probe_path)
+            probe["observed"] = ["/work", "codex-cli 0.175.0", "11.0 2.0"]
+            probe_path.write_text(json.dumps(probe))
+
+        plan = json.loads(self.call("observe", self.root, self.left, self.right))
+        self.assertIn("environment", plan["unverified"])
+        card = json.loads(self.call("provenance", self.root, "--json"))
+        self.assertEqual(card["harness"]["codex"]["version"], "codex-cli 0.175.0")
+        self.assertIsNone(card["environment"]["blender_version"])
+
+
+if __name__ == "__main__":
+    unittest.main()

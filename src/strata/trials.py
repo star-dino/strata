@@ -4,7 +4,7 @@ import hashlib
 from pathlib import Path
 import time
 
-from . import base, briefs, capabilities, checkpoint, isolation, layerfs
+from . import base, briefs, capabilities, checkpoint, isolation, layerfs, provenance
 from .casefiles import load_case, manifest, read, require, save, sha, staging, visual_text
 
 SIDES = ("baseline", "candidate")
@@ -93,7 +93,8 @@ def _environment(case):
     config = case["runtime"]
     if history := config.get("layerfs"):
         require(layerfs.release(history["binary"]) == history, "LayerFS 构建已变动")
-    return sha(isolation.runtime(config["codex"]) / "bin/codex")
+    cli_bin = isolation.runtime(config["codex"]) / "bin/codex"
+    return sha(cli_bin), provenance.binary_version(cli_bin)
 
 
 def _entry(run, case):
@@ -164,6 +165,10 @@ def prepare(root, left, right, variable, stages=(None, None)):
     if "runtime" in plan["differing_fields"]:
         plan["differing_fields"].remove("runtime")
         plan["differing_fields"].extend("runtime." + k for k in _difference(a["runtime"], b["runtime"]))
+    if "environment" in plan["differing_fields"]:
+        plan["differing_fields"].remove("environment")
+        plan["differing_fields"].extend("environment." + k
+                                        for k in _difference(a.get("environment") or {}, b.get("environment") or {}))
     plan["changed_files"] = _difference(capabilities.author_files(a), capabilities.author_files(b))
     for side, case, stage in zip(SIDES, cases, stages, strict=True):
         run = runs[side]
@@ -171,12 +176,13 @@ def prepare(root, left, right, variable, stages=(None, None)):
     if controlled:
         _variation(a, b, plan)
         require(plan["baseline"]["seed"] == plan["candidate"]["seed"], "阶段源码或交接不同")
-        plan["codex_sha256"] = _environment(a)
+        plan["codex_sha256"], plan["codex_version"] = _environment(a)
+        plan["codex_flags"] = list(isolation.CODEX[1:])
     else:
         for field in ("seed", "prompt_sha256"):
             if plan["baseline"][field] != plan["candidate"][field]:
                 plan["differing_fields"].append(field)
-        plan["unverified"] = [key for key in ("brief_sha256", "base_sha256")
+        plan["unverified"] = [key for key in ("brief_sha256", "base_sha256", "environment")
                               if not all(c.get(key) for c in cases)]
     if root:
         _register(root, runs, plan)
@@ -206,7 +212,8 @@ def load(root, *, live=False):
             task = _task_entry(run, case, None, False)
             require(task.items() <= plan[side].items(), "回顾登记后任务或起点发生变化")
     if live and plan["mode"] == "controlled":
-        require(_environment(cases["baseline"]) == plan["codex_sha256"], "Codex 构建已变动")
+        codex_sha, _ = _environment(cases["baseline"])
+        require(codex_sha == plan["codex_sha256"], "Codex 构建已变动")
     return plan, runs, cases
 
 
