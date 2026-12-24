@@ -34,7 +34,11 @@ def _model(model, effort):
     return ["-m", model, "-c", f'model_reasoning_effort="{effort}"']
 
 
-def job_options(model, effort, *, schema=None):
+def job_options(model, effort, *, schema=None, thread=None):
+    if thread:
+        # --no-subagents 仅适用于新线程。续接仍明确关闭 multi_agent。
+        return [*COMMON, "--disable", "multi_agent", *DISABLED, *SANDBOX,
+                *_model(model, effort), "resume", thread, "-"]
     report = ["--output-schema", schema] if schema else []
     return [*JOB, *_model(model, effort), *report, "-"]
 

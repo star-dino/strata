@@ -16,7 +16,7 @@ set -eu
 if [[ $1 == --version ]]; then echo offline; exit 0; fi
 prompt=$(cat)
 thread=$(cat /proc/sys/kernel/random/uuid)
-echo '{"offline":true}' >"/root/.codex/sessions/rollout-offline-$thread.jsonl"
+echo '{"type":"session_meta","payload":{"id":"'"$thread"'"}}' >"/root/.codex/sessions/rollout-offline-$thread.jsonl"
 echo '{"type":"thread.started","thread_id":"'"$thread"'"}'
 echo '{"type":"turn.started"}'
 if [[ -d /run/strata-gate ]]; then

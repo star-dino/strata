@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import stat
 import subprocess
@@ -138,7 +139,7 @@ class Writer:
         if self.last_commit is not None and not writes and not deleted:
             result = {"commit": self.last_commit, "unchanged": True}
         else:
-            result = self.send("commit", note=note, writes=writes, deleted=deleted,
+            result = self.send("commit", note=note, writes=writes, deleted=deleted, expected=self.last_commit,
                                sources=[(self.work, n, length) for n, length, _ in writes])
         require(scan(self.work) == current, "提交期间发生并发写入，停止派发")
         require(result.get("commit") and bool(result.get("unchanged")) == (files == self.files),
@@ -236,8 +237,9 @@ def _index(path, attempt, receipt):
                          step["exit_code"]), "历史与事件不符")
             calls.append({"line": line, "item": item.get("id"), "kind": kind, "step": index})
     require(index + 1 == len(steps), "多余的历史版本")
-    return {"thread": receipt["thread_id"], "author": receipt["sha256"],
-            "steps": manifest(path / "steps"), "tools": calls}
+    files = manifest(path / "steps")
+    require(len(files) == len(steps), "历史步骤含多余文件")
+    return {"thread": receipt["thread_id"], "author": receipt["sha256"], "steps": files, "tools": calls}
 
 
 def seal(path, attempt, receipt):
@@ -252,15 +254,30 @@ def verify(path, attempt, receipt, config):
     return {"sha256": sha(path / "index.json"), "files": read(path / "steps" / max(index["steps"]))["files"]}
 
 
+def confirmed_files(history, attempt, receipt, config):
+    """只读核对中断前已完成的步骤，不给残缺尝试补写封签。"""
+    seal_path = history / "index.json"
+    if seal_path.exists() or seal_path.is_symlink():
+        return verify(history, attempt, receipt, config)["files"]
+    require(read(history / "release.json") == config, "LayerFS 配置不符")
+    index = _index(history, attempt, receipt)
+    return read(history / "steps" / max(index["steps"]))["files"]
+
+
 def configure(parser):
     sub = parser.add_subparsers(dest="action", required=True)
-    for name, help_text in (("list", "列出工具调用版本"), ("restore", "恢复到新目录"),
+    for name, help_text in (("list", "列出工具调用版本"), ("verify", "逐版导出核验已封存的作者历史"),
+                            ("restore", "恢复到新目录"),
                             ("fork", "从某一步开分支"), ("save", "将工作副本存回实验分支"),
                             ("merge", "合并到全新分支")):
         action = sub.add_parser(name, help=help_text)
         action.add_argument("history", type=Path, help="作者 history-N 目录")
         if name == "list":
             action.add_argument("--changes-only", action="store_true", help="跳过起点和内容未变的步骤，保留原步骤号")
+        if name in {"verify", "restore"}:
+            action.add_argument("--layerfs", type=Path, help="另一安装路径，两个二进制摘要须与原记录相同")
+        if name == "verify":
+            action.add_argument("--attempt", type=Path, help="一并核对指定尝试的收据和官方事件")
         if name == "restore":
             selection = action.add_mutually_exclusive_group(required=True)
             selection.add_argument("--step", type=int)
@@ -288,17 +305,64 @@ def branch(name):
 
 
 @contextmanager
-def exported(send, folder, commit, name):
+def exported(send, folder, commit, name, *, path=None):
     require(re.fullmatch("[0-9a-f]{32,128}", commit), "提交号不合法")
     with tempfile.TemporaryDirectory(dir=folder / "store") as temp:
         temp = Path(temp)
         os.chown(temp, 65534, 65534)
-        send("admin", args=["project", "export", PROJECT,
-                            f"/run/lock/storage/{temp.name}/files", "--branch", name, "--at", commit])
+        result = send("admin", args=["project", "export", PROJECT,
+                      f"/run/lock/storage/{temp.name}/files", "--branch", name, "--at", commit,
+                      "--detail", *(["--path", "/" + path] if path else [])])
+        require(result["commit"] == commit, "导出提交号不符")
         yield temp / "files"
 
 
-def _admin(args, send, folder, step):
+def _boundaries(index):
+    """无原始流时仍核对封签的结构、工具顺序及每步对应的写入事件。"""
+    from .dispatch.runner import FILES
+    require(isinstance(index, dict) and set(index) == {"thread", "author", "steps", "tools"}
+            and isinstance(index["thread"], str) and index["thread"].strip()
+            and isinstance(index["author"], dict) and set(index["author"]) == set(FILES)
+            and all(isinstance(h, str) and re.fullmatch("[0-9a-f]{64}", h) for h in index["author"].values())
+            and isinstance(index["tools"], list), "作者历史封签格式不符")
+    boundaries = [(0, "seed", None)]
+    line = 0
+    for tool in index["tools"]:
+        require(isinstance(tool, dict) and set(tool) == {"line", "item", "kind", "step"}
+                and type(tool["line"]) is int and tool["line"] > line and type(tool["step"]) is int
+                and all(isinstance(tool[k], str) and tool[k] for k in ("kind", "item")), "工具索引格式不符")
+        line = tool["line"]
+        if tool["kind"] in MUTATIONS:
+            boundaries.append((line, tool["kind"], tool["item"]))
+        require(tool["step"] == len(boundaries) - 1, "工具与步骤序号不符")
+    require(len(boundaries) == len(index["steps"]), "工具与历史步骤数不符")
+    return boundaries
+
+
+def _verify_store(send, folder, steps, boundaries):
+    revisions = {}
+    count = 0
+    for i, name in enumerate(sorted(steps)):
+        row = read(folder / "steps" / name)
+        require(name == f"{i:06}.json" and isinstance(row, dict)
+                and type(row["step"]) is int and row["step"] == i and type(row["line"]) is int
+                and (row["line"], row["kind"], row.get("item")) == boundaries[i]
+                and isinstance(row["files"], dict), f"历史步骤与工具索引不符，步骤 {i}")
+        commit, files = row["commit"], row["files"]
+        digest = isolation.digest_files(files)
+        if commit in revisions:
+            require(revisions[commit] == digest, f"同一提交的文件清单不符，步骤 {i}")
+            continue
+        with exported(send, folder, commit, "writer") as source:
+            require(manifest(source) == files, f"恢复内容与快照摘要不一致，步骤 {i}")
+        revisions[commit] = digest
+        count += len(files)
+    head = send("admin", args=["branch", "get", PROJECT, "writer"])["commit"]
+    require(head == commit, "作者分支末版与最后一步不符")
+    return {"steps": len(steps), "commits": len(revisions), "files": count}
+
+
+def _admin(args, send, folder, step, *, sealed):
     def command(*args):
         return send("admin", args=list(args))
 
@@ -329,6 +393,16 @@ def _admin(args, send, folder, step):
     dest = args.destination.absolute()
     require(not dest.resolve().is_relative_to(isolation.REPO) and not dest.resolve().is_relative_to(folder),
             "恢复目录须在源码和历史目录外")
+    if sealed and step and args.path and len(args.path) == 1:
+        name = args.path[0]
+        require(name in step["files"] and name == Path(name).as_posix() and
+                not Path(name).is_absolute() and ".." not in Path(name).parts, "恢复文件不属于所选版本")
+        with exported(send, folder, commit, "writer", path=name) as source, staging(dest) as target:
+            require(source.is_file() and not source.is_symlink(), "恢复文件类型无效")
+            (target / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target / name)
+            require(sha(target / name) == step["files"][name], "恢复后摘要不符")
+        return {"commit": commit, "files": 1}
     with exported(send, folder, commit, "writer" if step else args.branch) as source, staging(dest) as target:
         files = manifest(source)
         require(step is None or files == step["files"], "恢复内容与快照摘要不一致")
@@ -377,6 +451,17 @@ def run(args):
         if getattr(args, "step", None) is not None:
             step = read(folder / "steps" / f"{args.step:06}.json")
             require(step["step"] == args.step, "版本序号不符")
+        if args.action == "verify":
+            boundaries = _boundaries(index)
+            if args.attempt:
+                from . import dispatch
+                verify(folder, args.attempt, dispatch.verify(args.attempt), config)
+        if getattr(args, "layerfs", None):
+            config = {**config, "binary": str(args.layerfs.resolve(strict=True))}
         with worker(folder, config) as send:
-            result = _admin(args, send, folder, step)
+            if args.action == "verify":
+                result = dict(_verify_store(send, folder, steps, boundaries), sealed=True,
+                              attempt_verified=bool(args.attempt), index_sha256=sha(folder / "index.json"))
+            else:
+                result = _admin(args, send, folder, step, sealed=index is not None)
         print(json.dumps(result, ensure_ascii=False))

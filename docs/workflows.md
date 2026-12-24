@@ -217,8 +217,12 @@ RUN_HISTORY="$WORK/run-history"
 H="$RUN_HISTORY/v0/author/history-1"
 ./strata history list "$H"
 ./strata history list "$H" --changes-only   # 跳过起点及未变步骤，保留原步骤号
+# 核查归档时在独立副本上操作，保留所有者和权限。这里选第一次作者尝试
+COPY=$(mktemp -d "$WORK/check.XXXXXXXX")
+cp -a "$H" "$COPY/history"
+./strata history verify "$COPY/history" --attempt "$RUN_HISTORY/v0/author/1"
 # 第 0 步是起点。按列表选择含目标文件的步骤，恢复到全新目录
-./strata history restore "$H" "$WORK/part" --step 5 --path src/build.py
+./strata history restore "$COPY/history" "$WORK/part" --step 5 --path src/build.py
 ./strata history fork "$H" 5 profile
 ./strata history restore "$H" "$WORK/profile" --branch profile
 # 修改完整副本后，使用上条命令返回的完整 commit 值
@@ -230,7 +234,11 @@ H="$RUN_HISTORY/v0/author/history-1"
 
 用 `status` 查看记录数和封存状态。派发期间独占历史，结束后再操作。分支命令仅供宿主使用，不会自动改变正式版。工作副本缺少旧文件时，`save` 默认停止，仅在明确要删除时加 `--allow-delete`。分支已前移时请重新恢复。遇到合并冲突，保留两份输入单独处理。
 
-提交失败、缺少完成事件或发现并发写入时停止放行，保留原生工作区和已取得的证据。未封存历史仅供列出和恢复已写入的步骤。已封存交付的复渲和盲审只核对 Strata 的索引与步骤摘要，无需挂载 LayerFS 存储。
+每次写入用 LayerFS 的 `workspace commit --expected` 核实分支头，避免并发修改被自动合入。提交失败、缺少完成事件或发现并发写入时停止放行，保留原生工作区和已取得的证据。未封存历史仅供列出和恢复已写入的步骤。已封存交付的复渲和盲审只核对 Strata 的索引与步骤摘要，无需挂载 LayerFS 存储。
+
+**验证存储能否恢复。** `history verify` 先核对作者封存索引，再按不同提交逐版导出并核验全部文件摘要。共享提交的步骤必须有相同清单，末次提交须与作者分支头一致。`files` 按提交累计文件数，`index_sha256` 可与原交付收据比对。增加 `--attempt` 会复算指定尝试的收据并核对官方事件与步骤的对应关系。省略时 `attempt_verified` 为假。旧收据如与现行执行端不兼容，用当时的冻结入口复核。此检查不验证后建分支、完整会话、素材依赖或独立重建。
+
+打开存储可能改写日志和临时状态。仅使用可信的历史与安装，归档检查在静止副本上进行，另为最大单版解包预留空间。跨机恢复时可给 `verify` 和 `restore` 传 `--layerfs /绝对路径/bin/layerfs`，仅替换路径，仍需匹配原 CLI 和 daemon 摘要。隔离进程以 UID 65534 运行，需要在挂载内能遍历 `bundle/` 并执行两个二进制。已封存历史按步骤恢复单个 `--path` 时，直接请 LayerFS 导出该文件，只核对该路径的内容。整版核对使用 `verify`。恢复结果须写到全新目录。
 
 ## 持久研发主控
 

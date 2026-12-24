@@ -58,6 +58,24 @@ class ProvenanceTests(unittest.TestCase):
         probe["observed"] = ["/work", version, "11.0 2.0"]
         path.write_text(json.dumps(probe))
 
+    def test_no_private_tool_names_or_version_paths(self):
+        _script(self.codex, "codex-cli 0.180.0 /private/build")
+        _script(self.blender, "Blender 4.3.2 (built in /private/build)")
+        self.prepare(self.left)
+        self.prepare(self.right)
+        self.call("plan", self.root, self.left, self.right, "--variable", "repeat")
+        for run in (self.left, self.right):
+            pipeline.author(run, cf.load_case(run), "v0")
+        raw = self.call("provenance", self.root, "--json")
+        self.assertNotIn("/private/", raw + self.call("provenance", self.root))
+        card = json.loads(raw)
+        self.assertIsNone(card["harness"]["codex"]["version"])
+        self.assertIsNone(card["environment"]["blender_version"])
+        totals = {"tools": {"private_tool": 1, "other": 3, "view_image": 2}}
+        item = {"usage": {"attempts": [], "totals": totals}}
+        self.assertEqual(provenance._side_outcome(item)["totals"]["tools"], {"view_image": 2, "other": 4})
+        self.assertEqual(totals["tools"]["private_tool"], 1)
+
     def test_environment_and_sanitized_provenance_export(self):
         pack_dir, digest = self.pack("ink-v1", "print('v1')")
         self.prepare(self.left)
@@ -76,7 +94,7 @@ class ProvenanceTests(unittest.TestCase):
         reviews.review(self.right / "v0", cf.load_case(self.right))
         self.call("compare", self.root)
         self.call("record", self.root, "--decision", "keep", "--preference", "candidate",
-                  "--scope", "单测角色头稿", "--reason", "盲评与重建通过", "--limitations", "仅单次试验")
+                  "--scope", str(self.left), "--reason", str(self.cli), "--limitations", str(self.root))
 
         raw_json = self.call("provenance", self.root, "--json")
         raw_md = self.call("provenance", self.root)
@@ -88,6 +106,10 @@ class ProvenanceTests(unittest.TestCase):
         self.assertEqual(card["capabilities"]["subject"]["name"], "ink")
         self.assertEqual(card["capabilities"]["subject"]["candidate_digest"], digest)
         self.assertEqual(card["outcome"]["latest_record"]["decision"], "keep")
+        self.assertEqual(card["outcome"]["identical_view_count"], 1)
+        self.assertTrue(card["harness"]["retain_session"])
+        self.assertNotIn("purpose", card["capabilities"]["candidate"][0])
+        self.assertNotIn("scope", card["outcome"]["latest_record"])
         self.assertIn("Blender 4.3.2", raw_md)
         self.assertIn("codex-cli 0.180.0", raw_md)
         self.assertIn("Mock GPU (driver 560.00)", raw_md)

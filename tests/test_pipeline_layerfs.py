@@ -1,6 +1,6 @@
 """历史必须遵循作者的真实完成边界，不参与原生交付和盲审。"""
 import argparse
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 import os
@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from strata import layerfs as lf, layerfs_gate as gate
 from strata.casefiles import manifest, read, save
+from strata.dispatch.runner import FILES
 
 
 class HistoryTests(unittest.TestCase):
@@ -25,7 +26,7 @@ class HistoryTests(unittest.TestCase):
         self.file.write_bytes(b"seed")
         self.raw = self.root / "run.events.jsonl"
         self.ticket = self.history / "gate/busy"
-        self.receipt = dict(thread_id="thread", sha256={}, launch_error="")
+        self.receipt = dict(thread_id="thread", sha256={k: "0" * 64 for k in FILES}, launch_error="")
 
     def recorder(self):
         self.ticket.parent.mkdir(parents=True)
@@ -167,6 +168,108 @@ class HistoryTests(unittest.TestCase):
         lf.configure(parser)
         lf.run(parser.parse_args([action, str(self.history), *map(str, args)]))
 
+    def test_verify_checks_every_step_but_exports_each_commit_once(self):
+        r = self.recorder()
+        self.ticket.touch()
+        self.emit(r, "started")
+        self.emit(r, "completed")
+        r.finish()
+        with self.assertRaisesRegex(ValueError, "未封存"):
+            self.command("verify")
+        lf.seal(self.history, self.root, self.receipt)
+        def send(*args, **kwargs):
+            return {"commit": r.writer.last_commit}
+
+        with (patch.object(lf, "worker", return_value=nullcontext(send)),
+              patch.object(lf, "exported", return_value=nullcontext(self.work)) as export,
+              patch("strata.dispatch.verify", return_value=self.receipt) as receipt,
+              redirect_stdout(StringIO()) as result):
+            self.command("verify", "--attempt", self.root)
+            report = json.loads(result.getvalue())
+            self.assertTrue(report["attempt_verified"])
+            self.assertEqual((report["steps"], report["commits"], report["files"]), (2, 1, 1))
+            export.assert_called_once()
+            receipt.assert_called_once_with(self.root)
+            r.writer.last_commit = "2" * 66
+            with self.assertRaisesRegex(ValueError, "末版"):
+                self.command("verify")
+            self.file.write_bytes(b"corrupted")
+            with self.assertRaisesRegex(ValueError, "步骤 0"):
+                self.command("verify")
+            self.file.write_bytes(b"seed")
+            self.raw.write_text("")
+            with self.assertRaisesRegex(ValueError, "多余"):
+                self.command("verify", "--attempt", self.root)
+        row = self.history / "steps/000001.json"
+        row.write_text(json.dumps({**read(row), "files": {}}))
+        with (patch.object(lf, "exported", return_value=nullcontext(self.work)),
+              self.assertRaisesRegex(ValueError, "同一提交")):
+            lf._verify_store(None, self.history, manifest(row.parent), lf._boundaries(read(self.history / "index.json")))
+
+    def test_verify_without_attempt_rejects_incomplete_or_inconsistent_seal(self):
+        r = self.recorder()
+        self.ticket.touch()
+        self.emit(r, "started")
+        self.emit(r, "completed")
+        r.finish()
+        lf.seal(self.history, self.root, self.receipt)
+        path = self.history / "index.json"
+        index = read(path)
+        tool, = index["tools"]
+        for bad in ({"steps": index["steps"]}, dict(index, thread=None), dict(index, author={}),
+                    dict(index, author=dict(index["author"], **{"prompt.txt": "bad"})),
+                    dict(index, tools=[]), dict(index, tools=[dict(tool, step=True)]),
+                    dict(index, tools=[dict(tool, item="other")]), dict(index, tools=[dict(tool, line=99)])):
+            path.write_text(json.dumps(bad))
+            with (self.subTest(keys=list(bad)), patch.object(lf, "worker", return_value=nullcontext(None)),
+                  patch.object(lf, "exported", return_value=nullcontext(self.work)), self.assertRaises(ValueError)):
+                self.command("verify")
+
+    def test_partial_export_checks_digest_before_publishing(self):
+        self.recorder()
+        self.raw.touch()
+        lf.seal(self.history, self.root, self.receipt)
+        self.file.write_bytes(b"changed")
+        dest = self.root / "part"
+        with (patch.object(lf, "worker", return_value=nullcontext(None)),
+              patch.object(lf, "exported", return_value=nullcontext(self.file)) as export):
+            with self.assertRaisesRegex(ValueError, "不属于"):
+                self.command("restore", dest, "--step", 0, "--path", "../scene.blend")
+            export.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "摘要"):
+                self.command("restore", dest, "--step", 0, "--path", "scene.blend")
+            self.assertEqual(export.call_args.kwargs["path"], "scene.blend")
+            self.assertFalse(dest.exists())
+
+    def test_interrupted_checkpoint_uses_last_completed_step_without_sealing(self):
+        r = self.recorder()
+        self.ticket.touch()
+        self.emit(r, "started")
+        confirmed = lf.confirmed_files(self.history, self.root, self.receipt, {})
+        self.assertEqual(confirmed, manifest(self.work))
+        self.assertFalse((self.history / "index.json").exists())
+        self.file.write_bytes(b"unfinished")
+        self.assertNotEqual(confirmed, manifest(self.work))
+        self.emit(r, "completed")
+        lf.seal(self.history, self.root, self.receipt)
+        self.assertEqual(lf.confirmed_files(self.history, self.root, self.receipt, {}), manifest(self.work))
+        (self.history / "steps/000001.json").unlink()
+        with self.assertRaisesRegex(ValueError, "缺少历史记录"):
+            lf.confirmed_files(self.history, self.root, self.receipt, {})
+
+    @unittest.skipUnless(os.getenv("STRATA_TEST_LAYERFS"), "设置 STRATA_TEST_LAYERFS 可运行真实挂载测试")
+    def test_concurrent_branch_advance_cannot_merge_untracked_content(self):
+        config = lf.release(os.environ["STRATA_TEST_LAYERFS"])
+        with self.assertRaisesRegex(ValueError, "Conflict"), lf.capture(self.history, config, self.work) as r:
+            r.writer.send("admin", args=["file", "cp", lf.PROJECT, "writer", "/scene.blend", "/other.blend"])
+            self.ticket.touch()
+            self.emit(r, "started")
+            (self.work / "new.py").write_text("y")
+            self.emit(r, "completed")
+        self.assertTrue(self.ticket.exists())
+        self.assertFalse((self.history / "steps/000001.json").exists())
+        self.assertFalse((self.work / "other.blend").exists())
+
     @unittest.skipUnless(os.getenv("STRATA_TEST_LAYERFS"), "设置 STRATA_TEST_LAYERFS 可运行真实挂载测试")
     def test_mounted_history(self):
         config = lf.release(os.environ["STRATA_TEST_LAYERFS"])
@@ -182,6 +285,11 @@ class HistoryTests(unittest.TestCase):
             self.emit(r, "completed", "unchanged")
         lf.seal(self.history, self.root, self.receipt)
         lf.verify(self.history, self.root, self.receipt, config)
+        with redirect_stdout(StringIO()) as out:
+            self.command("verify", "--layerfs", config["binary"])
+        report = json.loads(out.getvalue())
+        self.assertFalse(report["attempt_verified"])
+        self.assertEqual((report["steps"], report["commits"], report["files"]), (3, 2, 3))
         base = read(self.history / "steps/000001.json")["commit"]
         self.assertEqual(read(self.history / "steps/000002.json")["commit"], base)
         self.command("restore", self.root / "same", "--step", 2)

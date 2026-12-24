@@ -92,7 +92,7 @@ else
 fi
 cat >/dev/null
 mkdir -p /root/.codex/sessions /root/.codex/skills
-touch /root/.codex/sessions/rollout-THREAD.jsonl
+echo '{"type":"session_meta","payload":{"id":"THREAD"}}' >> /root/.codex/sessions/rollout-test-THREAD.jsonl
 echo '{"type":"thread.started","thread_id":"THREAD"}'
 echo '{"type":"turn.started"}'
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}'
@@ -113,8 +113,20 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1}}'
                 controller.run(args)
                 with self.assertRaises(ValueError):
                     controller.run(args)
-                args.resume = True
+                args.resume_thread = THREAD[:-1] + "3"
+                with self.assertRaisesRegex(ValueError, "指定线程"):
+                    controller.run(args)
+                args.resume_thread = THREAD
                 controller.run(args)
+                session, = (work / "session/sessions").glob("*.jsonl")
+                content = session.read_bytes()
+                session.write_bytes(content + b"{}\n")
+                with self.assertRaisesRegex(ValueError, "摘要"):
+                    controller.run(args)
+                session.write_bytes(content)
+                args.resume_thread = None
+                args.resume = True
+                self.assertEqual(controller.previous(work), (THREAD, 3))
                 for i in ("000001", "000002"):
                     turn = work / "turns" / i
                     self.assertTrue(dispatch.verify(turn)["ok"])

@@ -47,6 +47,40 @@ class Experiment(unittest.TestCase):
     def draft(self, run, **kw):
         pipeline.author(run, cf.load_case(run), "v0", **kw)
 
+    def test_blind_review_cannot_reuse_a_visual_review_thread(self):
+        self.prepare(self.right)
+        self.pair()
+        self.draft(self.left)
+        self.draft(self.right)
+        reviews.review(self.t.v0, self.t.case)
+        thread = cf.read(self.t.v0 / "visual/1/status.json")["thread_id"]
+        with patch.object(test_pipeline, "uuid4", return_value=thread):
+            with self.assertRaisesRegex(ValueError, "独立会话"):
+                self.call("compare", self.root)
+        self.assertFalse((self.root / "compare/result.json").exists())
+        with self.assertRaisesRegex(ValueError, "独立会话"):
+            experiment.report(self.root)
+
+    def test_partial_review_still_requires_independent_threads(self):
+        self.prepare(self.right)
+        self.pair()
+        self.draft(self.left)
+        self.draft(self.right)
+        with patch.object(reviews, "save", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+            reviews.review(self.t.v0, self.t.case)
+        thread = cf.read(self.t.v0 / "visual/1/status.json")["thread_id"]
+        with patch.object(test_pipeline, "uuid4", return_value=thread), self.assertRaisesRegex(ValueError, "独立会话"):
+            self.call("compare", self.root)
+
+    def test_retain_session_flag_must_be_boolean(self):
+        self.prepare(self.right)
+        self.pair()
+        self.draft(self.left)
+        clock = self.t.v0 / "author/clock.json"
+        clock.write_text(json.dumps(dict(cf.read(clock), retain_session="/private/session")))
+        with self.assertRaisesRegex(ValueError, "登记计划"):
+            self.call("provenance", self.root, "--json")
+
     def test_strict_to_blind_to_history(self):
         self.prepare(self.right, style="gufeng-paper")
         args = (self.left, self.right, "--variable", "pack:gufeng-paper")
@@ -72,6 +106,8 @@ class Experiment(unittest.TestCase):
         data = json.loads(self.call("report", self.root, "--json", "--rates", 1, 0, 2))
         self.assertEqual(len(self.t.launched), before + 1)
         self.assertEqual(data["baseline"]["review"]["state"], "revise")
+        self.assertEqual(data["identical_views"], ["A.png"])
+        self.assertIn("两版像素相同", self.call("report", self.root))
         self.assertIsNone(data["candidate"]["review"])
         self.assertEqual(len(data["records"]), 2)
         self.assertNotIn("records", data["records"][1]["evidence"])
@@ -84,6 +120,29 @@ class Experiment(unittest.TestCase):
         path.write_text(json.dumps(dict(old, decision="retire")))
         with self.assertRaisesRegex(ValueError, "取舍"):
             experiment.report(self.root)
+
+    def test_cross_review_recovery_uses_fresh_private_session(self):
+        self.prepare(self.right)
+        self.pair()
+        self.draft(self.left)
+        self.draft(self.right)
+        args = ("compare", self.root, "--recover-interrupted")
+        with self.assertRaisesRegex(ValueError, "恢复机会"):
+            self.call(*args)
+        with self.t.stop_dispatch(), self.assertRaisesRegex(ValueError, "未完成"):
+            self.call("compare", self.root)
+        job = self.root / "compare"
+        before = cf.manifest(job / "1")
+        self.call(*args)
+        data = json.loads(self.call("report", self.root, "--json"))
+        self.assertEqual(data["comparison"]["state"], "complete")
+        self.assertEqual(len(set(data["comparison"]["threads"])), 2)
+        self.assertEqual([t["state"] for t in data["comparison_usage"]["attempts"]],
+                         ["interrupted", "completed"])
+        self.assertEqual(cf.manifest(job / "1"), before)
+        self.assertEqual(cf.sha(job / "1/prompt.txt"), cf.sha(job / "2/prompt.txt"))
+        with self.assertRaisesRegex(ValueError, "恢复机会"):
+            self.call(*args)
 
     def test_same_author_path_different_file(self):
         self.left = self.t.root / "baseline"

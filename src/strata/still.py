@@ -5,6 +5,7 @@ import re
 from .files import manifest, require, sha
 
 COMMANDS = {
+    "batch": "预览、启动或继续本机对照实验批次",
     "prepare": "冻结静帧输入", "draft": "派发初稿", "review": "独立审核指定版本",
     "experiment": "锁定单变量、跨工单盲评、核算用量与记录取舍",
     "repair": "新会话返修", "status": "复核派发与结论", "reproduce": "不派发模型，独立复渲和重建",

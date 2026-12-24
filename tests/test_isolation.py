@@ -89,7 +89,7 @@ class Namespaces(unittest.TestCase):
                     test -z "$(ls -A /root/.codex/sessions)"
                     test -z "${STRATA_SESSION:-}"
                     test ! -e /root/.codex/auth.json
-                    echo test > /root/.codex/sessions/rollout-test-THREAD.jsonl
+                    echo '{"type":"session_meta","payload":{"id":"THREAD"}}' > /root/.codex/sessions/rollout-test-THREAD.jsonl
                     cat /proc/self/mountinfo
                 """.replace("THREAD", thread)
                 cmd = isolation.command(self.work, role, self.bin, ["bash", "-ec", script],
@@ -103,7 +103,11 @@ class Namespaces(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     isolation.command(self.work, role, self.bin, [*isolation.CODEX, "resume", thread[:-1]+"3", "-"],
                                       login=False, session=session)
-            self.assertEqual(isolation.session_file(home / "sessions", thread).read_text(), "test\n")
+            path = isolation.session_file(home / "sessions", thread)
+            isolation.check_rollout(path, thread)
+            path.write_bytes(path.read_bytes().rstrip())
+            with self.assertRaisesRegex(ValueError, "末行"):
+                isolation.check_rollout(path, thread)
             self.assertFalse((home / "auth.json").exists())
         with self.assertRaisesRegex(ValueError, "留存"):
             isolation.command(self.work, "author", self.bin, isolation.CODEX, login=False)

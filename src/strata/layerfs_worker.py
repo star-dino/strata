@@ -17,7 +17,7 @@ def call(*args):
     return json.loads(proc.stdout)
 
 
-def commit(request):
+def commit(request, base):
     for name in request["deleted"]:
         path = ROOT / name
         path.unlink()
@@ -38,7 +38,9 @@ def commit(request):
                 length -= len(chunk)
         if check.hexdigest() != digest:
             raise ValueError(f"Source changed: {name}")
-    return call("workspace", "commit", "host:writer", "-m", request["note"])
+    # A concurrent advance must not merge files absent from the host manifest.
+    return call("workspace", "commit", "host:writer", "-m", request["note"],
+                "--expected", request["expected"] or base)
 
 
 def main():
@@ -49,16 +51,17 @@ def main():
             op = msg["op"]
             if op == "open":
                 ROOT.mkdir()
+                base = None
                 if msg["new"]:
                     call("home", "init")
                     call("store", "create", "strata")
                     call("project", "init", PROJECT, ROOT)
-                    call("branch", "fork", PROJECT, "writer", "main")
+                    base = call("branch", "fork", PROJECT, "writer", "main")["commit"]
                 result = call("workspace", "mount", PROJECT, msg["branch"],
                               "--host", "--name", "writer", "--path", str(ROOT))
                 mounted = True
             elif op == "commit":
-                result = commit(msg)
+                result = commit(msg, base)
             elif op == "close":
                 result = call("workspace", "unmount", "host:writer")
                 mounted = False

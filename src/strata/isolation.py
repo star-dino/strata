@@ -1,5 +1,6 @@
 """Local Linux mount and PID isolation for an individual dispatch."""
 import hashlib
+import json
 import os
 from contextlib import contextmanager
 from pathlib import Path
@@ -39,6 +40,8 @@ def runtime(cli_path="codex"):
 
 
 def fingerprint(work):
+    if work.is_symlink() or not work.is_dir():
+        raise ValueError(f"隔离目录缺失或使用链接 {work}")
     files = {}
     for path in work.rglob("*"):
         if path.is_symlink() or not (path.is_dir() or path.is_file()):
@@ -125,7 +128,24 @@ def session_directory(home, role):
         raise
 
 
-def session_file(directory, thread):
+def check_rollout(path, thread):
+    """仅校对首行标识和末行边界，私有会话正文不用于提取用量或重建事件。"""
+    if (path.resolve() != path.absolute() or not path.is_file() or path.stat().st_nlink != 1
+            or thread != str(UUID(thread)) or not path.match(f"rollout-*-{thread}.jsonl") or not path.stat().st_size):
+        raise ValueError("会话文件路径或线程无效")
+    with path.open("rb") as stream:
+        try:
+            header = json.loads(stream.readline(4 * 1024 * 1024))
+            stream.seek(-1, os.SEEK_END)
+            if (header["type"] == "session_meta" and header["payload"]["id"] == thread
+                    and stream.read(1) == b"\n"):
+                return
+        except (ValueError, TypeError, KeyError):
+            pass
+    raise ValueError("会话线程与首行不符或末行残缺")
+
+
+def session_file(directory, thread, *, digest=None):
     """验证 CLI 留下了指定线程的独立文件，不解析对话内容。"""
     if (directory.resolve() != directory.absolute() or not directory.is_dir()
             or directory.stat().st_mode & 0o077):
@@ -139,7 +159,22 @@ def session_file(directory, thread):
     if (len(files) != 1 or not files[0].match(f"rollout-*-{UUID(thread)}.jsonl")
             or files[0].stat().st_nlink != 1 or not files[0].stat().st_size):
         raise ValueError(f"未留存与线程 {thread} 对应的独立会话文件 {directory}")
+    if digest is not None:
+        check_rollout(files[0], thread)
+        if fingerprint(directory) != digest:
+            raise ValueError("会话摘要不符")
     return files[0]
+
+
+def copy_session(source, target, thread, digest):
+    """只取已核验线程的独立副本，不带入其他状态文件。"""
+    from .files import copy_files
+    if (target.resolve() != target.absolute() or target.stat().st_mode & 0o077
+            or any(target.iterdir())):
+        raise ValueError("复制目标须为空的独立私有目录")
+    path = session_file(source, thread, digest=digest)
+    copy_files(source, target, [path.relative_to(source).as_posix()])
+    session_file(target, thread, digest=digest)
 
 
 def command(work, role, blender, args, config=None, *, login=True, expected_marker=None, gate=None,
@@ -181,8 +216,10 @@ def command(work, role, blender, args, config=None, *, login=True, expected_mark
         if role in ("visual", "compare") and not (session.parent == Path("/tmp")
                                                   and session.name.startswith("strata-")):
             raise ValueError("盲审会话必须使用匿名暂存目录")
+        if dispatch and "--last" in args:
+            raise ValueError("续接必须明确指定线程")
         if dispatch and args[-3:-2] == ["resume"]:
-            session_file(session, args[-2])
+            check_rollout(session_file(session, args[-2]), args[-2])
             resume = True
     if gate and role != "author":
         raise ValueError("逐工具快照只支持独立作者")

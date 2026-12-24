@@ -11,6 +11,28 @@ from strata import casefiles as cf, cross_review, dispatch, pipeline, review_vie
 
 
 class CrossReview(unittest.TestCase):
+    def test_single_view_source_pixels_are_checked_even_with_consistent_metadata(self):
+        from strata import reviews
+        from strata.dispatch import package
+
+        pipeline.author(self.left, self.trial.case, "v0")
+        version = self.left / "v0"
+        job = version / "visual"
+        mapping = job / "private.json"
+        original = version / "snapshot/render.png"
+        other = self.trial.root / "other.png"
+        Image.new("RGB", (30, 20), "red").save(other)
+        record = dispatch.pack(self.left / "input/ref", {"v0": other}, job / "package", mapping)
+        # 原档路径和哈希正确，匿名图来自另一份同尺寸文件。
+        record["files"]["A.png"].update(source=str(original), source_sha256=cf.sha(original))
+        del record["sha256"]
+        record["sha256"] = package._seal(record)
+        import json
+        mapping.write_text(json.dumps(record))
+        dispatch.verify_pack(job / "package", mapping)
+        with self.assertRaisesRegex(ValueError, "像素"):
+            reviews.pictures(version, "visual", self.trial.case)
+
     def setUp(self):
         trial = self.trial = test_pipeline.Trial()
         self.addCleanup(trial.doCleanups)

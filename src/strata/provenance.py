@@ -138,7 +138,6 @@ def _pack_rows(case):
         rows.append({
             "name": record["name"],
             "kind": record["kind"],
-            "purpose": record["purpose"],
             "digest": capabilities._digest(record),
             "files": dict(record["files"]),
             "bind": dict(record["bind"]),
@@ -173,6 +172,22 @@ def _subject(plan, left_packs, right_packs):
     }
 
 
+def _label(value):
+    # 工具输出可能含构建路径、线程或其他自由文本，仅允许短环境标记。
+    if (isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9 ._()+,;-]{1,200}", value)
+            and not re.search(r"(?i)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", value)):
+        return value
+    return None
+
+
+def _version(value):
+    if isinstance(value, dict):
+        return {s: _version(value.get(s)) for s in _SIDES}
+    if _label(value) and re.fullmatch(r"(?:Blender|codex(?:-cli)?|layerfs) [0-9][A-Za-z0-9._+-]*(?: LTS)?", value):
+        return value
+    return None
+
+
 def _layerfs_info(case):
     env = case.get("environment") or {}
     history = case["runtime"].get("layerfs")
@@ -180,7 +195,7 @@ def _layerfs_info(case):
         return {"enabled": False, "version": None, "cli_sha256": None, "daemon_sha256": None}
     return {
         "enabled": True,
-        "version": env.get("layerfs_version"),
+        "version": _version(env.get("layerfs_version")),
         "cli_sha256": history.get("cli_sha256"),
         "daemon_sha256": history.get("daemon_sha256"),
     }
@@ -199,11 +214,11 @@ def _strata_info(case):
 def _side_env(case):
     env = case.get("environment") or {}
     return {
-        "os": env.get("os"),
-        "arch": env.get("arch"),
-        "python": env.get("python"),
-        "gpu": env.get("gpu"),
-        "blender_version": env.get("blender_version"),
+        "os": _label(env.get("os")),
+        "arch": _label(env.get("arch")),
+        "python": _label(env.get("python")),
+        "gpu": _label(env.get("gpu")),
+        "blender_version": _version(env.get("blender_version")),
         "blender_sha256": case.get("blender_sha256"),
         "size": list(case["size"]),
         "max_channel_delta": case["runtime"].get("max_channel_delta"),
@@ -223,7 +238,13 @@ def _side_outcome(item):
             for name, stats in review["reproduction"].items()
         }
     cap_usage = []
+    totals = None
     if usage:
+        totals = dict(usage["totals"])
+        tools = totals.get("tools", {})
+        counts = {"view_image": tools.get("view_image", 0),
+                  "other": sum(n for name, n in tools.items() if name != "view_image")}
+        totals["tools"] = {name: n for name, n in counts.items() if n}
         for attempt in usage.get("attempts", []):
             for pack in attempt.get("capabilities", []):
                 cap_usage.append({
@@ -240,7 +261,7 @@ def _side_outcome(item):
         "review_state": review["state"] if review else None,
         "reproduction": reproduction,
         "attempts": len(usage["attempts"]) if usage else 0,
-        "totals": usage["totals"] if usage else None,
+        "totals": totals,
         "capability_usage": cap_usage,
     }
 
@@ -292,9 +313,7 @@ def build(data, cases, runs=None):
     latest_record = ({
         "decision": latest["decision"],
         "preference": latest["preference"],
-        "scope": latest["scope"],
-        "reason": latest["reason"],
-        "limitations": latest["limitations"],
+        "record_sha256": capabilities._digest(latest),
         "created_ns": latest["created_ns"],
     } if latest else None)
 
@@ -322,7 +341,7 @@ def build(data, cases, runs=None):
         "harness": {
             "strata": _pair_value(_strata_info(left_case), _strata_info(right_case)),
             "codex": {
-                "version": codex_version,
+                "version": _version(codex_version),
                 "sha256": plan.get("codex_sha256"),
                 "flags": list(plan.get("codex_flags", isolation.CODEX[1:])),
             },
@@ -340,7 +359,8 @@ def build(data, cases, runs=None):
                 "baseline": plan["baseline"]["prompt_sha256"],
                 "candidate": plan["candidate"]["prompt_sha256"],
             },
-            "retain_session": True,
+            "retain_session": _pair_value(data["baseline"].get("retain_session"),
+                                          data["candidate"].get("retain_session")),
         },
         "capabilities": {
             "subject": _subject(plan, left_packs, right_packs),
@@ -352,6 +372,7 @@ def build(data, cases, runs=None):
             "candidate": _side_outcome(data["candidate"]),
             "candidate_minus_baseline": data["candidate_minus_baseline"],
             "comparison": _comparison_outcome(data.get("comparison")),
+            "identical_view_count": len(data["identical_views"]) if "identical_views" in data else None,
             "latest_record": latest_record,
         },
     }
@@ -518,8 +539,8 @@ def _details(record):
                  f"daemon {_short(lfs.get('daemon_sha256'))}）")
     return {
         "OS / 架构": f"{env.get('os') or '未知'} / {env.get('arch') or '未知'}",
-        "Python": env.get("python") or "未知",
-        "GPU": env.get("gpu") or "未知",
+        "Python": _label(env.get("python")) or "未知",
+        "GPU": _label(env.get("gpu")) or "未知",
         "Blender": f"{env.get('blender_version') or '未知'}（`{env.get('blender_sha256') or '未知'}`）",
         "分辨率": "×".join(map(str, env["size"])),
         "重建容差": _short(env.get("max_channel_delta")) + "/255",
@@ -554,7 +575,7 @@ def markdown(card):
         f"- **计划摘要**：`{exp['plan_sha256']}`",
     ]
     if latest:
-        lines.append(f"- **最新取舍**：`{latest['decision']}`（人工选稿 `{latest['preference']}`）—— {latest['scope']}")
+        lines.append(f"- **最新取舍**：`{latest['decision']}`（人工选稿 `{latest['preference']}`）")
 
     lines += ["", "## 环境、模型与 Harness", "", "| 项目 | 基线 baseline | 候选 candidate |", "| --- | --- | --- |"]
     left, right = (_details(_context(card, side)) for side in _SIDES)
@@ -590,11 +611,10 @@ def markdown(card):
             for side, counts in comp["findings_by_side"].items():
                 lines.append(f"  - {side} " + "，".join(f"{k} {v}" for k, v in counts.items()))
             lines.append(f"  - 缺证 {comp['gaps_count']}")
-    if latest:
-        lines += [
-            f"- **取舍理由**：{latest['reason']}",
-            f"- **已知局限**：{latest['limitations']}",
-        ]
+        if outcome.get("identical_view_count"):
+            lines.append(f"  - 两版像素相同的视角有 {outcome['identical_view_count']} 个，不能据此区分版本")
+    if latest and latest.get("record_sha256"):
+        lines.append(f"- 取舍原文留在主持端，记录摘要 `{latest['record_sha256']}`")
     return "\n".join(lines) + "\n"
 
 

@@ -312,7 +312,7 @@ def verify(evidence: Path) -> dict:
 
 
 def run(argv, *, cwd: Path, prompt: str, evidence: Path, timeout: float, model: str, effort: str, env=None,
-        cancel=None, lock_path=Path("/tmp/base_gpu.lock"), observer=None) -> dict:
+        cancel=None, lock_path=Path("/tmp/base_gpu.lock"), observer=None, session=None) -> dict:
     """执行一次。独占建目录先于派发，已存在的尝试只能 verify，不能重复收费。"""
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("需要正数秒时限")
@@ -331,6 +331,13 @@ def run(argv, *, cwd: Path, prompt: str, evidence: Path, timeout: float, model: 
         deadline = started_ns / 1_000_000_000 + timeout
         receipt = _execute(request, evidence, data, env, deadline, stop, lock_path, observer, started_ns)
         receipt.update(finished_at=_now(), elapsed_seconds=round((time.monotonic_ns() - started_ns) / 1_000_000_000, 6))
+        if session is not None:
+            # 摘要随进程收据保留。盲审目录随后匿名归档，收据不记录内容。
+            from ..isolation import fingerprint
+            try:
+                receipt["session_sha256"] = fingerprint(session)
+            except (OSError, ValueError) as exc:
+                receipt["launch_error"] = f"会话留存失败 {exc}"
         _save(evidence / "process.json", receipt)
         status = _assess(evidence, save_answer=True)
         _save(evidence / "status.json", status)

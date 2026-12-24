@@ -53,6 +53,8 @@ def configure(parser):
                            help="repeat、pack:名称 或 file:名称/包内相对路径")
             p.add_argument("--checkpoints", nargs=2, type=Path, action=capabilities.SinglePath,
                            metavar=("LEFT", "RIGHT"), help="绑定各自工单且源码和交接相同的阶段快照")
+        if key == "compare":
+            p.add_argument("--recover-interrupted", action="store_true", help="确认首轮比较中断后用新线程补审")
         if key in ("usage", "report", "record", "provenance"):
             p.add_argument("--rates", nargs=3, type=float, metavar=("INPUT", "CACHED", "OUTPUT"),
                            help="每百万未缓存输入、缓存输入、输出的同币种单价")
@@ -78,7 +80,7 @@ def _verified_source(run, case, entry, digest):
     if entry:
         trials.verify_task(entry, case, task)
         require(clock.get("experiment_sha256") == digest and clock["base_sha256"] == case["base_sha256"]
-                and clock.get("retain_session"),
+                and clock.get("retain_session") is True,
                 "实际派发与登记计划不符")
     result = {"checkpoint": task.get("checkpoint"), "dispatch_base_sha256": clock.get("base_sha256"),
               "snapshot": None, "review": None}
@@ -92,6 +94,7 @@ def _verified_source(run, case, entry, digest):
         decision = reviews.verify_decision(version, case)
         result["review"] = {k: decision[k] for k in ("state", "issues", "reproduction", "keep", "gaps")}
         result["review"]["sha256"] = sha(version / "decision.json")
+    result["retain_session"] = clock.get("retain_session")
     return result
 
 
@@ -123,7 +126,7 @@ def _records(root, current):
 
 
 def report(root, rates=None, *, loaded=None):
-    from . import cross_review, usage
+    from . import cross_review, jobs, usage
 
     plan, runs, cases = loaded or trials.load(root)
     digest = sha(root / "plan.json")
@@ -138,14 +141,8 @@ def report(root, rates=None, *, loaded=None):
         item = result[side] = _verified_source(run, case, plan[side] if controlled else None, digest)
         job = run / "v0/author"
         item["usage"] = usage.collect(job, "author", case, rates)
-        for attempt in item["usage"]["attempts"]:
-            path = job / attempt["attempt"] / "status.json"
-            if attempt["attempt"] == "1" and (job / "interruption.json").exists():
-                path = job / "interruption.json"
-            thread = read(path).get("thread_id")
-            if thread:
-                threads.append(thread)
-    require(len(set(threads)) == len(threads), "两工单作者会话重复")
+        threads.extend(jobs.thread_ids(job))
+        threads.extend(cross_review.reviewer_threads(run / "v0", case))
     left, right = [(result[s]["usage"] or {}).get("totals", {}) for s in trials.SIDES]
     result["candidate_minus_baseline"] = {
         k: None if left.get(k) is None or right.get(k) is None else right[k] - left[k]
@@ -154,11 +151,13 @@ def report(root, rates=None, *, loaded=None):
     }
     job = root / "compare"
     if (job / "result.json").exists():
-        result["comparison"] = cross_review.verify(root, *runs.values())
+        result["comparison"], result["identical_views"] = cross_review.verified_images(root, *runs.values())
     elif job.exists() or job.is_symlink():
         result["comparison"] = {"state": "unfinished"}
     if (job / "1").exists():
         result["comparison_usage"] = usage.collect(job, "compare", cases["baseline"], rates)
+        threads.extend(jobs.thread_ids(job))
+    require(len(set(threads)) == len(threads), "两工单及比较必须使用独立会话")
     result["records"] = _records(root, result)
     return result
 
@@ -212,6 +211,8 @@ def summary(data):
         f"{name}={format(n, '+.10g') if n is not None else '未知'}" for name, n in delta.items()))
     comparison = data["comparison"]
     print("跨工单盲评", comparison["state"] if comparison else "未进行")
+    for name in data.get("identical_views", []):
+        print("该角度两版像素相同，不能据此区分版本", name, "B" + name[1:])
     if "comparison_usage" in data:
         print(_cost_summary(data["comparison_usage"]["totals"]))
     if comparison and "report" in comparison:
@@ -273,6 +274,12 @@ def run(args):
             for path in runs.values():
                 require(not dispatch_busy(path), "工单派发中，请稍后核算")
             if args.action == "compare":
+                if args.recover_interrupted:
+                    from . import jobs
+                    job = root / "compare"
+                    require(live and (job / "1/status.json").is_file() and not (job / "2").exists(),
+                            "无跨单盲审恢复机会")
+                    jobs.interrupted_review(job, cases["baseline"], record=not (job / "interruption.json").exists())
                 if live and any(root.glob("record-*.json")):
                     report(root, loaded=loaded)
                 elif plan["mode"] == "controlled":

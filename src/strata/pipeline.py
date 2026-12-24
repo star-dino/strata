@@ -13,6 +13,7 @@ from . import capabilities
 from . import checkpoint
 from . import controller
 from . import dispatch
+from . import batch
 from . import experiment
 from . import isolation
 from . import jobs
@@ -106,7 +107,9 @@ def _preview(run, case, version, previous, task, files):
     }, ensure_ascii=False, indent=2))
 
 
-def author(run, case, version, change=None, *, recover=False, stage=None, dry_run=False, author_note=None):
+def author(run, case, version, change=None, *, recover=False, stage=None, dry_run=False, author_note=None,
+           resume_thread=None):
+    recover = recover or resume_thread is not None
     folder = run / version
     job = folder / "author"
     work = run / "work" / version
@@ -164,8 +167,9 @@ def author(run, case, version, change=None, *, recover=False, stage=None, dry_ru
     deadline = clock(job, "author", case)
     prompt = briefs.author_prompt(case, task, jobs.utc(deadline))
     if recover:
-        jobs.recover_author(job, case, work, prompt, expected)
-    receipt, _ = jobs.launch(job, "author", work, case, prompt, deadline, expected=expected)
+        jobs.recover_author(job, case, work, prompt, expected, resume_thread)
+    receipt, _ = jobs.launch(job, "author", work, case, prompt, deadline, expected=expected,
+                             resume_thread=resume_thread)
     if "checkpoint" in task:
         checkpoint.draft_files(run, case, seed, frozen=task["checkpoint"])
     info = snapshot(folder, work, case["size"], receipt, checkpoint=task.get("checkpoint"))
@@ -221,7 +225,7 @@ def show(run, case):
                     status = read(path / "status.json")
                     if n == "1" and (path.parent / "interruption.json").exists():
                         jobs.check_attempt(path.parent, path, role, case)
-                        print(f"  {role}/{n} 外层中断，无有效结论")
+                        print(f"  {role}/{n} 中断，无有效结论")
                     elif status["state"] in ("starting", "running"):
                         state = {True: "进程存活", False: "原进程已退出", None: "进程状态未知"}[dispatch.active(path)]
                         deadline = jobs.deadline_for(job, role, case)
@@ -231,7 +235,7 @@ def show(run, case):
                         print(f"  {role}/{n} {result['state']} {result['model_evidence']} {result['thread_id']}")
                         home = job / f"session-{n}"
                         if result["thread_id"] and (home.exists() or read(job / "clock.json").get("retain_session")):
-                            session_file(home / "sessions", result["thread_id"])
+                            session_file(home / "sessions", result["thread_id"], digest=result.get("session_sha256"))
                             print(f"    会话目录 {home / 'sessions'}")
         if (folder / "decision.json").is_file():
             from .reviews import summary, verify_decision
@@ -262,6 +266,7 @@ def main():
     parser = argparse.ArgumentParser(prog="strata")
     commands = parser.add_subparsers(dest="cmd", required=True)
     capabilities.configure(commands.add_parser("capability", help="制作能力包和发放核对"))
+    batch.configure(commands.add_parser("batch", help="管理本机对照实验批次"))
     experiment.configure(commands.add_parser("experiment", help="单变量预检与跨工单比较"))
     controller.configure(commands.add_parser("controller", help="启动或续接研发主控"))
     layerfs.configure(commands.add_parser("history", help="实验性作者历史"))
@@ -304,8 +309,12 @@ def main():
         if key in ("review", "reproduce"):
             command.add_argument("version", choices=VERSIONS)
         if key in ("draft", "repair", "review"):
-            command.add_argument("--recover-interrupted", action="store_true",
-                                 help="确认外部临时故障终止了首次调度，在原时限内恢复一次")
+            recovery = command.add_mutually_exclusive_group()
+            recovery.add_argument("--recover-interrupted", action="store_true",
+                                  help="确认外部临时故障终止了首次调度，在原时限内恢复一次")
+            if key != "review":
+                recovery.add_argument("--resume-thread", metavar="UUID",
+                                      help="仅续接中断收据中指定的作者线程，沿用原时限")
         if key == "reproduce":
             command.add_argument("destination", type=Path, help="独立的全新输出目录")
         if key in ("draft", "repair"):
@@ -319,6 +328,8 @@ def main():
             command.add_argument("--author-note", type=Path, action=capabilities.SinglePath,
                                  help="仅给本轮返修作者的看稿反馈，不改变审核目标")
     args = parser.parse_args()
+    if args.cmd == "batch":
+        return batch.run(args)
     if args.cmd == "experiment":
         return experiment.run(args)
     if args.cmd == "capability":
@@ -359,6 +370,7 @@ def main():
         draft = args.cmd == "draft"
         version = VERSIONS[0] if draft else VERSIONS[VERSIONS.index(args.base_version) + 1]
         options = {"stage": args.checkpoint} if draft else {"change": args.change, "author_note": args.author_note}
+        options["resume_thread"] = args.resume_thread
         if args.dry_run:
             return author(run, case, version, recover=args.recover_interrupted, dry_run=True, **options)
         with exclusive(run):
@@ -371,6 +383,7 @@ def main():
             for role in roles(version):
                 folder = version / role
                 status = folder / "1/status.json"
-                if status.exists() and read(status)["state"] == "running" and not (folder / "interruption.json").exists():
+                if (status.exists() and read(status)["state"] in ("running", "interrupted")
+                        and not (folder / "interruption.json").exists()):
                     jobs.interrupted_review(folder, case, record=True)
         review(run / args.version, case)

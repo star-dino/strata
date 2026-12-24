@@ -12,7 +12,7 @@ from . import isolation
 from . import jobs
 from .casefiles import author_files, snapshot
 from .files import manifest, read, require, save, sha
-from .dispatch.package import verify_reference
+from .dispatch.package import verify_source
 from .still import RENDER, VERSIONS, assess, roles, validate_report
 
 
@@ -33,23 +33,26 @@ def additional_views(version, role, case):
 
 def pictures(version, role, case):
     job = version / role
+    return verify_pictures(job, case, paired(version, role), version.parent / "input",
+                           additional_views(version, role, case) or {})
+
+
+def verify_pictures(job, case, paths, inputs, views):
+    """对照获准原图核对每个匿名文件，包括只审主图时的像素。"""
     work = job / "package"
     record = dispatch.verify_pack(work, job / "private.json", views=case.get("review_views", ()))
-    paths = paired(version, role)
     require(set(record["labels"].values()) == set(paths), "版本配对不符")
-    expected = {f"{k}.png": paths[v] for k, v in record["labels"].items()}
-    if views := additional_views(version, role, case):
-        expected.update({f"{label}/{name}.png": path for label, v in record["labels"].items()
-                         for name, path in views[v].items()})
-    for i, ref in enumerate(sorted(case["references"]), 1):
-        expected[f"ref/{i:03d}.png"] = version.parent / "input" / ref
+    expected = {f"ref/{i:03d}.png": inputs / name for i, name in enumerate(sorted(case["references"]), 1)}
+    for label, version in record["labels"].items():
+        expected[f"{label}.png"] = paths[version]
+        for name, path in views.get(version, {}).items():
+            expected[f"{label}/{name}.png"] = path
     require(set(expected) == set(record["files"]), "审核输入不全")
     for name, source in expected.items():
         entry = record["files"][name]
         require(entry["source"] == str(source) and entry["source_sha256"] == sha(source),
                 f"匿名标签和原档不符 {name}")
-        if views:
-            verify_reference(work / name, entry, source=source)
+        verify_source(source, entry)
     return record
 
 
@@ -68,7 +71,8 @@ def send_review(version, role, case, cancel):
         expected = {k: v["sha256"] for k, v in record["files"].items()}
     task = read(version / "task.json")
     prompt = briefs.review(role, case, task["changes"], jobs.utc(deadline))
-    jobs.launch(folder, role, work, case, prompt, deadline, cancel, expected=expected)
+    peers = [version / other for other in roles(version) if other != role]
+    jobs.launch(folder, role, work, case, prompt, deadline, cancel, expected=expected, peers=peers)
 
 
 def trace_checks(attempt, role):
@@ -140,7 +144,11 @@ def collect(version, case):
                 "STRATA_ISOLATED " + isolation.digest_files(files), "实挂审核文件不符")
         packages[role] = files
         reports[role] = validate_report(role, read(attempt / "answer.txt"), files)
-    threads = [r["thread_id"] for r in receipts.values()]
+    # 旧裁决只登记各角色终次线程，不能在回查时改变已封存的列表。
+    if "session_sha256" in author:
+        threads = [t for role in receipts for t in jobs.thread_ids(version / role)]
+    else:
+        threads = [r["thread_id"] for r in receipts.values()]
     if previous:
         threads += previous_decision["threads"]
     require(len(threads) == len(set(threads)), "派发会话重复，无法证明独立")
