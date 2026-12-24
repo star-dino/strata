@@ -1,6 +1,7 @@
 # Strata
 
 - Use uv for Python. Run `bash tests/run_tests.sh core` and relevant tests after changes.
+- For PRs, follow `CONTRIBUTING.md` and `.github/pull_request_template.md`. Review the full diff against the base branch and report missing evidence separately from optional suggestions.
 - Keep project data, credentials and run evidence outside this repository.
 - Retain a private, resumable CLI session and its thread ID for every experiment attempt, including retries and blind reviews. Never use ephemeral sessions. Keep each attempt isolated and resume only the explicitly selected thread.
 - Export only allowlisted files. Preserve raw CLI event streams locally and keep blind reviews isolated.
