@@ -65,12 +65,18 @@ class Trial(unittest.TestCase):
         blender = self.root / "工具" / "blender"
         blender.parent.mkdir()
         blender.touch(mode=0o755)
+        # 带能力包或机位的工单会检查整个 CLI 挂载目录，保留真实的路径检查。
+        self.cli = self.root / "模拟执行端"
+        for name in ("bin/codex", "codex-path/rg"):
+            tool = self.cli / name
+            tool.parent.mkdir(parents=True)
+            tool.touch(mode=0o755)
         self.run_dir = self.root / "证据"
         self.opts = (project, self.run_dir, brief, refs, mesh, "30x20", blender)
         self.stdout = redirect_stdout(StringIO())
         self.enterContext(self.stdout)
         self.opts += (dict(model="test-model", effort="medium", max_channel_delta=1, author_seconds=3600, review_seconds=1200,
-                           gpu_lock=str(self.root / "gpu.lock"), codex="codex"),)
+                           gpu_lock=str(self.root / "gpu.lock"), codex=str(self.cli / "bin/codex")),)
         cf.prepare(*self.opts)
         self.case = cf.load_case(self.run_dir)
         self.v0 = self.run_dir / "v0"
@@ -653,6 +659,15 @@ class Trial(unittest.TestCase):
         (run / "case.sha256").write_text(cf.sha(run / "case.json"))
         with self.assertRaisesRegex(ValueError, "像素"):
             cf.load_case(run)
+
+    def test_review_camera_cannot_share_cli_mount(self):
+        camera = self.cli / "views.py"
+        camera.write_text("print('front')")
+        run = self.root / "未发布"
+        with self.assertRaisesRegex(ValueError, "工具挂载目录"):
+            cf.prepare(self.opts[0], run, *self.opts[2:],
+                       review_camera=(camera, cf.sha(camera)), review_views=["front"])
+        self.assertFalse(run.exists())
 
     def test_blender_directory_must_be_independent(self):
         wrapped = self.root / "blender"
