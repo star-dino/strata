@@ -30,14 +30,17 @@
 
 ## 在制作之前锁定对照
 
-以下示例沿用[快速开始](../README.md#快速开始)的 Bash 环境、项目和本机配置。两份新工单使用同一底模和参考图。候选组单独选用内置画纸指南。
+以下示例沿用[快速开始](../README.md#快速开始)的 Bash 环境、项目和本机配置。两份新工单使用同一底模和参考图。候选组单独选用内置画纸指南。将 `your-model-id` 换为可用的模型名，按实际安装设置工具路径。示例启用 LayerFS。
 
 ```bash
 LEFT="$WORK/plain"
 RIGHT="$WORK/paper"
 PAIR="$WORK/check-paper"
-./strata prepare "$PROJECT" "$LEFT"
-./strata prepare "$PROJECT" "$RIGHT" --style gufeng-paper
+MODEL=your-model-id
+LAYERFS=$(command -v layerfs)
+COMMON=(--model "$MODEL" --effort high --codex "$CODEX_BIN" --blender "$BLENDER_BIN" --layerfs "$LAYERFS")
+./strata prepare "$PROJECT" "$LEFT" "${COMMON[@]}"
+./strata prepare "$PROJECT" "$RIGHT" "${COMMON[@]}" --style gufeng-paper
 ./strata experiment check "$LEFT" "$RIGHT" --variable pack:gufeng-paper
 ./strata experiment plan "$PAIR" "$LEFT" "$RIGHT" --variable pack:gufeng-paper
 ./strata draft "$LEFT" --dry-run
@@ -76,6 +79,17 @@ PAIR="$WORK/check-paper"
 审核员只收到相同的公开画面目标、重新编码并随机标记的 A/B 图片、参考图和指定附图。作者的源码、日志、用量、人评和映射不随图发放。报告核验后，主持端将损失项对应回 `baseline` 或 `candidate`。状态 `complete` 表示报告完整，`incomplete` 表示有缺证。报告中的检查名单来自审核员自报，看图事件数不能证明逐张读过。
 
 同一目录再次运行 `compare` 会复验已有结果。一次可识别的暂态故障可在原时限内重试。跨工单比较不写入任一工单的裁决。需要工程验收时，另行执行两边的 `./strata review "$LEFT" v0` 和 `./strata review "$RIGHT" v0`，报告将核对已有的常规裁决及其复渲、重建差异。
+
+**中断后的处理**　先核对[首试收据、会话与时限](sessions.md)。预登记的初稿不能用 `--resume-thread`。确认可以恢复后，原 `draft`、`review` 或 `experiment compare` 命令可加 `--recover-interrupted` 补发到新会话。正式审核、比较和重试都要保持原登记条件。报告复核已派发各角色的基座与已有执行端摘要，旧探针缺失的字段不能补证。
+
+## 多对实验如何连续执行
+
+上面的手动派发和[本机批次](batch.md#核对与放行)二选一。若准备连续运行多对，请在 `experiment plan` 后、第一次 `draft` 实派前转入批次。带阶段快照、事后回顾或已开始的实验继续单独操作。
+
+1. `batch plan` 生成双方预览和计划摘要。检查唯一变量、预算、可用空间和共享 GPU 锁。先用一对估计峰值。
+2. 核准后 `batch run` 依次完成每对的两次制作、两次常规审核和一次比较。`--jobs` 管并行对数，`--max-stages` 管本次领取的命令数。一次命令可能包括多次模型调用。
+3. 中断或限流后先查 `batch status` 和原工单。按[停发与恢复](batch.md#停发与恢复)核对已领取的命令及在途结果。原摘要可用于继续同一批次，不能让已领取但没有结果的命令自动重发。
+4. 每对分别看 `experiment report`、登记取舍并核对复现声明。`done` 只说明收齐了可复核的结果，仍要看裁决、返修要求和盲评中的损失。
 
 ## 阅读用量与结果
 
@@ -118,14 +132,29 @@ PAIR="$WORK/check-paper"
 - **Harness**：Strata `git commit` 与 `base_sha256`、Codex CLI 版本 / 摘要 / 隔离参数、LayerFS 开关与版本摘要、时限及原文摘要。
 - **测试对象与结论**：被测能力包（工具 / 提示词 / Skill）的摘要及变更文件前后哈希、常规审核与重建差、用量差、盲评摘要及最新取舍。
 
-当工具脚本、提示词、模型或 Harness 更新时，用 `verify-provenance` 核对旧结论是否已经过期：
+### 复用结论前核对版本
+
+使用当前准备采用的工具、模型、推理强度和能力包核对旧声明。核验只读取本地记录并探测指定的可信程序，不派发模型。上例的内置指南只有源文件，需先在仓外新目录按原名称、用途和文件清单打包。已有完整能力包时直接使用它的目录。
 
 ```bash
+PACK_DIR="$WORK/verify-paper"
+./strata capability pack src/strata/styles/gufeng-paper "$PACK_DIR" \
+  --name gufeng-paper --kind guide --purpose '古风动画风格（画纸风格）' --file README.md
 ./strata experiment verify-provenance "$WORK/provenance.json" \
-  --pack "$PACK_DIR" --model "$MODEL" --effort high --codex codex --strict
+  --pack "$PACK_DIR" --model "$MODEL" --effort high \
+  --codex "$CODEX_BIN" --blender "$BLENDER_BIN" --layerfs "$LAYERFS" --strict
 ```
 
-核验返回三种状态：`verified`（本次核对的项目均匹配，能力包、模型、推理强度及各可执行文件按显式参数核对）、`env_changed`（核心一致，仅跨机 OS/Python/GPU 不同，提示复现注意事项，可加 `--no-host` 忽略）、`stale`（能力包文件、模型、推理强度、Strata 基座、Codex、Blender 或 LayerFS 发生变化，需重新复验；加 `--strict` 时直接失败）。
+若未启用作者历史，把 `--layerfs "$LAYERFS"` 换为 `--no-layerfs`。多个包逐个传入 `--pack`，不含能力包时省略。受控替换核对候选版，撤去某包时核对原基线版。`--json` 可查看两侧的检查结果。命令只核对版本条件，不能代替重新制作、盲审或查账。
+
+| 状态 | 含义与处理 |
+| --- | --- |
+| `verified` | 所需项目已核对且匹配。可选版本文字或 GPU 信息仍可能未知 |
+| `env_changed` | 主机环境变化，例如 Python 或 GPU 不同。单独评估差异对复现的影响 |
+| `incomplete` | 旧记录缺少依据、当前工具或包未查全，或用 `--no-host` 跳过主机。查看 `unverified` 补查，无法补回的历史证据保持未知。事后回顾若没有记录执行端摘要，即使提供当前路径也无法补证 |
+| `stale` | 基座、模型、推理强度、工具或能力包等关键项已变化。按新条件复验 |
+
+`--strict` 遇到 `incomplete` 或 `stale` 返回失败。若变化和缺证并存，先报告 `stale`，再查缺项。原先只传包、模型和推理强度的脚本需要补上工具和历史选项。
 
 **声明的边界**　包用途和取舍说明可能包含私有路径。新导出保留包摘要、取舍类别、偏好与记录摘要，原文在本机查看。只保留格式可识别的工具版本，无法识别时以未知表示。事件中的工具名按 `view_image` 和其他工具汇总，本机用量记录保留明细。派发时钟未记录会话策略时，新声明保留未知。版本和模型名称、包内相对文件名仍需在分享前人工检查。旧声明可能含取舍原文，不能直接转发。
 
@@ -133,7 +162,7 @@ PAIR="$WORK/check-paper"
 
 复核时，两张工单的作者、常规审核和跨单比较都要使用独立线程。常规审核在写入裁决前中断时，已有的尝试仍计入核对。迟于比较才执行的常规审核也会在下次核算时检查。
 
-多对预登记实验见[本机批次](batch.md)。[异机恢复](storage.md)说明备份与校验边界。
+[异机恢复](storage.md)说明私有证据的备份与校验边界。
 
 ## 离线复验
 

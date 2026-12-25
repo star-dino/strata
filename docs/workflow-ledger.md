@@ -67,7 +67,7 @@ SINGLE="$WORK/books/second"
 
 `save` 输出可供下次 `start` 使用的 TOML。它按实际发放的所有能力包设置 `exact_packs = true`，再次使用时多包、少包、改版都会拒绝。手写方案默认只核对列出的必选包。TOML 不含运行目录、线程、选稿理由或作品，也不替代原始账本。模型、预算和输入仍在工单里核对。
 
-历史导入需要明确指定 `--retrospective`。这类账本不能派发或事后补人工批准。只能收录同一执行目录一次。若旧派发来自不同路径的冻结版，在 `add` 时传入 `--archive 原冻结副本目录`。核对支持的完整运行清单及当时派发路径，不执行副本代码。
+历史导入需要明确指定 `--retrospective`。这类账本不能派发或事后补人工批准。只能收录同一执行目录一次。若旧派发来自不同路径的冻结版，在 `add` 时传入 `--archive 原冻结副本目录`。核对支持的完整运行清单及当时派发路径，不执行副本代码。已用 `9bcfd12` 的冻结入口和模拟作者工单验证早期静帧清单。若文件缺失、摘要或派发路径不符，保留原件并回到对应版本核查，不要补入新版模块。
 
 ```bash
 OLD="$WORK/books/previous"
@@ -93,6 +93,13 @@ L="$WORK/books/report"
 ```
 
 账本提供上游位置和摘要，不能另传 `--from-envelope`。脚本执行失败或独立检查失败都没有可用交付。修正后为失败阶段指定全新运行目录，旧尝试保留。要更换已经交付的上游，另开账本。跨里程碑的依赖更新和归档策略仍由项目方决定。
+
+## 作者中断后怎样继续
+
+将 `L` 设为原静帧账本目录，`RUN` 设为待收录阶段的工单。先用 `./strata workflow report "$L"` 查看阶段，再用 `./strata status "$RUN"` 核对原工单。首次派发留下完整的 `interrupted` 收据时，阶段保持 `pending`。不要重新发起 `workflow draft`。
+
+- 要继续同一工单，按[会话恢复条件](sessions.md)选择 `./strata draft "$RUN" --resume-thread "$THREAD"` 或 `./strata draft "$RUN" --recover-interrupted`。这一步会调用模型。核对结果后用 `./strata workflow collect "$L"` 收录。
+- 确定放弃或已过时限时，用 `./strata workflow collect "$L" --close-interrupted` 将已核验的中断记为无交付。保留原件，后续使用新工单。缺少收据时不能用此选项补造证据。
 
 ## 复核范围
 
