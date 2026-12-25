@@ -5,10 +5,9 @@ import shutil
 from .isolation import REPO, digest_files
 
 # 旧工单使用这套完整文件名核对冻结副本。新增运行文件只加入 RUNTIME。
-LEGACY_RUNTIME = ("strata", "src/cli.py", "src/run.py", *(
+STILL_RUNTIME = ("strata", "src/cli.py", "src/run.py", *(
     "src/strata/" + name for name in """
     __init__.py base.py briefs.py capabilities.py casefiles.py checkpoint.py controller.py inspection.py
-    cross_review.py experiment.py provenance.py trials.py usage.py
     layerfs.py layerfs_gate.py layerfs_worker.py layerfs-worker.sh layerfs-hooks.json
     isolation.py jobs.py library.py pipeline.py report.schema.json review_views.py reviews.py sandbox.sh settings.py
     core/AGENTS.template.md core/TOOLS.template.md
@@ -16,6 +15,9 @@ LEGACY_RUNTIME = ("strata", "src/cli.py", "src/run.py", *(
     tools/README.md tools/blender.sh tools/geometry.py tools/image.py tools/scene.py
     """.split()
 ))
+LEGACY_RUNTIME = (*STILL_RUNTIME, *("src/strata/" + name for name in (
+    "cross_review.py", "experiment.py", "provenance.py", "trials.py", "usage.py"
+)))
 WORKFLOW_RUNTIME = (*LEGACY_RUNTIME, *("src/strata/" + name for name in (
     "catalog.py", "codex.py", "files.py", "steps.py", "still.py", "workflow.py", "still_workflow.py"
 )))
@@ -43,7 +45,9 @@ def archive_runtime(root):
         return RUNTIME
     if (root / "src/strata/workflow.py").exists():
         return WORKFLOW_RUNTIME
-    return LEGACY_RUNTIME
+    if (root / "src/strata/experiment.py").exists():
+        return LEGACY_RUNTIME
+    return STILL_RUNTIME
 
 
 def checksums(root, names):

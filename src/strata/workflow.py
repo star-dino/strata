@@ -1,4 +1,5 @@
 """宿主本地流程账本。计划声明依赖，调用方显式选择下一步。"""
+from contextlib import nullcontext
 import fcntl
 import json
 import math
@@ -40,6 +41,9 @@ def configure(parser):
                 cmd.add_argument("--dry-run", action="store_true")
             else:
                 cmd.add_argument("--archive", type=Path, help="历史静帧派发所用的原冻结副本")
+        elif name == "collect":
+            cmd.add_argument("--close-interrupted", action="store_true",
+                             help="明确放弃恢复，将可核验的静帧作者首次中断记为无交付")
         elif name == "decide":
             cmd.add_argument("artifact", help="report 中的交付摘要")
             cmd.add_argument("--choice", choices=("use", "stop"), required=True)
@@ -202,10 +206,21 @@ class Ledger:
             self.done[stage] = row
         self.pending = None
 
-    def record(self, source, *, failed=False):
+    def _lock(self, source):
+        if self.stages[source["stage"]]["kind"] == "script":
+            return nullcontext()
+        from . import still_workflow
+        return still_workflow.exclusive(Path(source["run"]))
+
+    def record(self, source, *, failed=False, close_interrupted=False):
         stage = source["stage"]
-        receipt = _receipt(self.stages[stage], source, self.parents(stage), self.pins[stage], failed=failed)
-        self.append("recorded", source=source, receipt=receipt, failed=failed)
+        spec = self.stages[stage]
+        require(not close_interrupted or spec["kind"] == "still", "仅静帧作者支持封存首次中断")
+        receipt = _receipt(spec, source, self.parents(stage), self.pins[stage], failed=failed)
+        if spec["kind"] == "still" and not self.retro:
+            from . import still_workflow
+            still_workflow.check_closure(Path(source["run"]), receipt, close_interrupted)
+        self.append("recorded", source=source, receipt=receipt, failed=failed or close_interrupted)
         return dict(head=self.head, artifact=receipt["artifact"], stage=stage)
 
     def execute(self, args):
@@ -215,7 +230,8 @@ class Ledger:
             return dict(head=self.head, choice=args.choice)
         if args.action == "collect":
             require(self.pending is not None, "没有待收录的执行")
-            return self.record(self.pending)
+            with self._lock(self.pending):
+                return self.record(self.pending, close_interrupted=args.close_interrupted)
         require(self.pending is None and self.retro == (args.action == "add"), "请核对账本模式和未闭合执行")
         name = args.stage
         parents = self.parents(name)
@@ -243,20 +259,23 @@ class Ledger:
             previous = next(iter(parents.values()), None)
             if args.dry_run:
                 return still_workflow.draft(run, previous, self.pins[name], True)
-            still_workflow.preflight(run, self.pins[name])
-        self.append("started", source=source)
-        try:
-            if kind == "script":
-                steps.run(args)
-            else:
-                still_workflow.draft(run, previous, self.pins[name], False)
-        except BaseException as error:
+        # 先取得工单锁再登记起点。入账期间也不能让原工单追加尝试。
+        with self._lock(source):
+            if kind == "still":
+                still_workflow.preflight(run, self.pins[name])
+            self.append("started", source=source)
             try:
-                self.record(source, failed=True)
-            except (ValueError, KeyError, TypeError, OSError) as incomplete:
-                error.add_note(f"执行未闭合，保留起点供 collect 复核。{incomplete}")
-            raise
-        return self.record(source)
+                if kind == "script":
+                    steps.run(args)
+                else:
+                    still_workflow.draft(run, previous, self.pins[name], False)
+            except BaseException as error:
+                try:
+                    self.record(source, failed=True)
+                except (ValueError, KeyError, TypeError, OSError) as incomplete:
+                    error.add_note(f"执行未闭合，保留起点供 collect 复核。{incomplete}")
+                raise
+            return self.record(source)
 
 
 def _sum(values):

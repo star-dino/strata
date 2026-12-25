@@ -21,6 +21,22 @@ def _time(value):
     return datetime.fromisoformat(value).timestamp() if value else None
 
 
+def exclusive(run):
+    require(run.resolve() == run and (run / "case.json").is_file(), "需要原静帧工单")
+    return pipeline.exclusive(run)
+
+
+def check_closure(run, receipt, close_interrupted):
+    """首试中断后仍可追加一次恢复。提前入账会使恢复后的整本账无法复核。"""
+    attempts = receipt["attempts"]
+    interrupted = len(attempts) == 1 and attempts[0]["state"] == "interrupted"
+    if close_interrupted:
+        require(interrupted, "仅能明确封存尚未恢复的首次中断")
+        jobs.check_unsubmitted(run / VERSIONS[0], casefiles.load_case(run), first_only=True)
+    else:
+        require(not interrupted, "首次中断待恢复，放弃恢复时使用 collect --close-interrupted")
+
+
 def receipt(run, upstream, pins, archive=None, *, failed=False):
     case, packs = _case(run, pins)
     version = run / VERSIONS[0]
@@ -89,9 +105,8 @@ def draft(run, previous, pins, dry_run):
             require(checkpoint.draft_files(run, case, stage)[1] == files, "冻结交接失败")
         if dry_run:
             return pipeline.author(run, case, VERSIONS[0], stage=stage, dry_run=True)
-        with pipeline.exclusive(run):
-            require(not (run / VERSIONS[0]).exists() and casefiles.load_case(run) == case, "启动前工单变化")
-            pipeline.author(run, case, VERSIONS[0], stage=stage)
+        require(not (run / VERSIONS[0]).exists() and casefiles.load_case(run) == case, "启动前工单变化")
+        pipeline.author(run, case, VERSIONS[0], stage=stage)
 
 
 def preflight(run, pins):

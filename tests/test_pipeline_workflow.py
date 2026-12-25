@@ -4,9 +4,10 @@ from contextlib import redirect_stdout
 from io import StringIO
 import json
 import unittest
+from unittest.mock import patch
 
 import test_pipeline
-from strata import casefiles, catalog, workflow
+from strata import base, casefiles, catalog, dispatch, isolation, pipeline, workflow
 from strata.files import manifest, read, sha
 
 
@@ -121,6 +122,88 @@ class StillWorkflow(unittest.TestCase):
         self.assertIsNone(history["cost"]["human_seconds"]["total"])
         self.assertEqual(comparison["right"], report)
         self.assertEqual(t.launched, [("author", "v0")] * 2)
+
+    def test_retrospective_checks_pre_experiment_archive(self):
+        t = self.trial
+        archive = t.root / "旧入口"
+        for name in base.STILL_RUNTIME:
+            path = archive / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes((base.REPO / name).read_bytes())
+        digest = isolation.digest_files(base.checksums(archive, base.STILL_RUNTIME))
+        with patch.object(base, "identity", return_value=digest), \
+                patch.object(casefiles, "ROOT", archive / "src/strata"), \
+                patch.object(isolation, "ROOT", archive / "src/strata"):
+            pipeline.author(t.run_dir, t.case, "v0")
+        plan = t.root / "workflow.toml"
+        plan.write_text(PLAN)
+        self.invoke("start", plan, "--retrospective")
+        self.invoke("add", "shape", t.run_dir, "--archive", archive)
+        self.assertIn("shape", workflow.Ledger(self.ledger).done)
+        (archive / "src/strata/jobs.py").write_text("changed")
+        with self.assertRaisesRegex(ValueError, "历史基座"):
+            self.invoke("report")
+
+    def test_busy_author_does_not_start_stage(self):
+        t = self.trial
+        self.start()
+        before = manifest(self.ledger)
+        with pipeline.exclusive(t.run_dir), self.assertRaisesRegex(ValueError, "调度运行中"):
+            self.invoke("draft", "shape", t.run_dir)
+        self.assertEqual(manifest(self.ledger), before)
+        self.assertFalse(t.v0.exists())
+        self.invoke("draft", "shape", t.run_dir)
+        self.assertEqual(t.launched, [("author", "v0")])
+        self.assertIn("shape", workflow.Ledger(self.ledger).done)
+
+    def interrupt_shape(self):
+        t = self.trial
+        self.start()
+        self.enterContext(patch.object(isolation, "probe", lambda *a: {
+            **t.probe(*a), "harness_sha256": "a" * 64}))
+        with t.stop_dispatch(), self.assertRaisesRegex(ValueError, "未完成"):
+            self.invoke("draft", "shape", t.run_dir)
+        self.assertEqual(json.loads(self.invoke("report"))["pending"], "shape")
+        before = manifest(self.ledger)
+        with self.assertRaisesRegex(ValueError, "close-interrupted"):
+            self.invoke("collect")
+        with pipeline.exclusive(t.run_dir), self.assertRaisesRegex(ValueError, "调度运行中"):
+            self.invoke("collect", "--close-interrupted")
+        self.assertEqual(manifest(self.ledger), before)
+
+    def test_collect_resumed_author_keeps_both_attempts(self):
+        t = self.trial
+        self.interrupt_shape()
+        original = manifest(t.v0 / "author/1")
+        thread = dispatch.verify(t.v0 / "author/1")["thread_id"]
+        with pipeline.exclusive(t.run_dir):
+            pipeline.author(t.run_dir, t.case, "v0", resume_thread=thread)
+        with self.assertRaisesRegex(ValueError, "首次中断"):
+            self.invoke("collect", "--close-interrupted")
+        result = json.loads(self.invoke("collect"))
+        self.assertEqual(result["artifact"], sha(t.v0 / "snapshot.json"))
+        report = json.loads(self.invoke("report", "--head", result["head"]))
+        self.assertIsNone(report["pending"])
+        self.assertEqual((report["attempts"], report["failed_attempts"]), (2, 1))
+        self.assertEqual(t.launched, [("author", "v0")] * 2)
+        self.assertEqual(manifest(t.v0 / "author/1"), original)
+        self.decide(result["artifact"])
+
+    def test_close_interrupted_explicitly_without_relaunch(self):
+        t = self.trial
+        self.interrupt_shape()
+        original = manifest(t.run_dir)
+        result = json.loads(self.invoke("collect", "--close-interrupted"))
+        self.assertIsNone(result["artifact"])
+        report = json.loads(self.invoke("report", "--head", result["head"]))
+        self.assertIsNone(report["pending"])
+        self.assertEqual((report["attempts"], report["failed_deliveries"]), (1, 1))
+        self.assertEqual(report["rows"][0]["attempts"][0]["state"], "interrupted")
+        self.assertEqual(manifest(t.run_dir), original)
+        self.assertEqual(t.launched, [("author", "v0")])
+        casefiles.prepare(t.opts[0], self.finish, *t.opts[2:])
+        self.invoke("draft", "shape", self.finish)
+        self.assertEqual(json.loads(self.invoke("report"))["attempts"], 2)
 
     def test_failed_attempts_do_not_unlock_next_stage(self):
         t = self.trial
