@@ -17,6 +17,18 @@ def _script(path, text):
     return path
 
 
+class ProbeTests(unittest.TestCase):
+    def test_binary_output_from_optional_probes_is_unknown(self):
+        self.assertIsNone(provenance._run_line([sys.executable, "-c",
+            "import sys; print('Blender 4.3.2'); sys.stderr.buffer.write(bytes([255]))"]))
+        error = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid")
+        with patch.object(provenance.shutil, "which", return_value="tool"), \
+                patch.object(provenance.subprocess, "run", side_effect=error):
+            self.assertIsNone(provenance.host_gpu.__wrapped__())
+            with patch.object(isolation, "REPO"), patch.object(provenance, "_run_line", return_value="a" * 40):
+                self.assertEqual(provenance.strata_repo.__wrapped__("digest"), {"commit": "a" * 40, "dirty": None})
+
+
 class ProvenanceTests(unittest.TestCase):
     def setUp(self):
         t = self.t = test_pipeline.Trial()
@@ -138,11 +150,9 @@ class ProvenanceTests(unittest.TestCase):
         self.call("provenance", self.root, "--json", "--out", out)
 
         # 全部匹配 -> verified
-        ok = json.loads(self.call(
-            "verify-provenance", out, "--pack", pack_v1, "--model", "test-model",
-            "--effort", "medium", "--blender", self.blender, "--codex", "codex",
-            "--no-layerfs", "--json", "--strict",
-        ))
+        full = ("verify-provenance", out, "--pack", pack_v1, "--model", "test-model",
+                "--effort", "medium", "--blender", self.blender, "--codex", "codex", "--no-layerfs")
+        ok = json.loads(self.call(*full, "--json", "--strict"))
         self.assertEqual(ok["status"], "verified")
         self.assertEqual(ok["mismatches"], [])
 
@@ -174,11 +184,12 @@ class ProvenanceTests(unittest.TestCase):
 
         # 仅宿主 GPU 变化（跨机复现）-> env_changed，不触发 --strict 过期错误
         with patch.object(provenance, "host_gpu", return_value="Another GPU (driver 570.00)"):
-            cross = json.loads(self.call("verify-provenance", out, "--pack", pack_v1, "--json", "--strict"))
+            cross = json.loads(self.call(*full, "--json", "--strict"))
             self.assertEqual(cross["status"], "env_changed")
             self.assertEqual(cross["mismatches"][0]["severity"], "env_diff")
-            ignored = json.loads(self.call("verify-provenance", out, "--pack", pack_v1, "--no-host", "--json"))
-            self.assertEqual(ignored["status"], "verified")
+            ignored = json.loads(self.call(*full, "--no-host", "--json"))
+            self.assertEqual(ignored["status"], "incomplete")
+            self.assertEqual(ignored["mismatches"], [])
 
         # 篡改声明文件会被指纹拦截
         tampered = json.loads(out.read_text())
@@ -187,6 +198,39 @@ class ProvenanceTests(unittest.TestCase):
         bad.write_text(json.dumps(tampered))
         with self.assertRaisesRegex(ValueError, "指纹"):
             self.call("verify-provenance", bad)
+
+    def test_omitted_tools_never_pass_strict_check(self):
+        pack = self.pack("kit", "print(1)")
+        self.prepare(self.left)
+        self.prepare(self.right, packs=[pack])
+        self.call("plan", self.root, self.left, self.right, "--variable", "pack:ink")
+        out = self.t.root / "card.json"
+        self.call("provenance", self.root, "--json", "--out", out)
+        _script(self.blender, "Blender 4.4.0")
+        args = ("verify-provenance", out, "--pack", pack[0], "--model", "test-model", "--effort", "medium")
+        partial = json.loads(self.call(*args, "--json"))
+        self.assertEqual(partial["status"], "incomplete")
+        self.assertEqual(set(partial["unverified"]), {"blender_sha256", "codex.sha256", "layerfs.enabled"})
+        with self.assertRaisesRegex(ValueError, "未核验"):
+            self.call(*args, "--strict")
+        self.assertEqual(json.loads(self.call(*args, "--blender", self.blender, "--json"))["status"], "stale")
+
+    def test_all_packs_and_model_options_required_for_verified(self):
+        first = self.pack("kit", "print(1)")
+        other = self.pack("brush", "print(2)", name="brush")
+        self.prepare(self.left, packs=[first])
+        self.prepare(self.right, packs=[first, other])
+        self.call("plan", self.root, self.left, self.right, "--variable", "pack:brush")
+        out = self.t.root / "card.json"
+        self.call("provenance", self.root, "--json", "--out", out)
+        args = ("verify-provenance", out, "--blender", self.blender, "--codex", "codex", "--no-layerfs",
+                "--pack", other[0], "--json")
+        partial = json.loads(self.call(*args))
+        self.assertEqual(set(partial["unverified"]), {"model", "effort", "pack:ink.digest"})
+        full = (*args, "--pack", first[0], "--model", "test-model", "--effort", "medium", "--strict")
+        self.assertEqual(json.loads(self.call(*full))["status"], "verified")
+        with self.assertRaisesRegex(ValueError, "重复"):
+            self.call(*full, "--pack", first[0])
 
     def test_observe_verifies_both_sides_against_one_live_environment(self):
         old = self.pack("ink-v1", "print('v1')")
@@ -212,7 +256,7 @@ class ProvenanceTests(unittest.TestCase):
                 "--effort", "medium", "--codex", "codex", "--blender", self.blender)
         result = json.loads(self.call(*args, "--json"))
         left, right = result["sides"]["baseline"], result["sides"]["candidate"]
-        self.assertEqual((result["status"], left["status"], right["status"]), ("stale", "stale", "verified"))
+        self.assertEqual((result["status"], left["status"], right["status"]), ("stale", "stale", "incomplete"))
         self.assertEqual({m["side"] for m in result["mismatches"]}, {"baseline"})
         fields = {"model", "effort", "gpu", "codex.version", "blender_version", "blender_sha256",
                   "pack:ink.digest", "pack:ink.files"}
@@ -224,11 +268,11 @@ class ProvenanceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "已过期"):
             self.call(*args, "--strict")
 
-        host = json.loads(self.call("verify-provenance", out, "--json", "--strict"))
-        self.assertEqual(host["sides"]["baseline"]["status"], "env_changed")
-        self.assertEqual(host["sides"]["candidate"]["status"], "verified")
-        brush = json.loads(self.call("verify-provenance", out, "--pack", other[0], "--no-host", "--json", "--strict"))
-        self.assertEqual(brush["status"], "verified")
+        host = json.loads(self.call("verify-provenance", out, "--json"))
+        self.assertEqual(host["sides"]["baseline"]["checks"]["gpu"], "drift")
+        self.assertEqual(host["sides"]["candidate"]["checks"]["gpu"], "match")
+        brush = json.loads(self.call("verify-provenance", out, "--pack", other[0], "--no-host", "--json"))
+        self.assertEqual(brush["status"], "incomplete")
         self.assertEqual(brush["sides"]["baseline"]["checks"]["pack:brush.digest"], "match")
         self.assertEqual(brush["sides"]["candidate"]["checks"]["pack:brush.digest"], "not_applicable")
 
@@ -254,7 +298,8 @@ class ProvenanceTests(unittest.TestCase):
         self.prepare(self.right, packs=[new])
         self.call("plan", self.root, self.left, self.right, "--variable", "file:ink/measure.py")
         card = json.loads(self.call("provenance", self.root, "--json"))
-        result = provenance.verify(card, pack=new[0])
+        result = provenance.verify(card, pack=new[0], model="test-model", effort="medium",
+                                   blender=self.blender, codex="codex", no_layerfs=True)
         self.assertEqual(result["status"], "verified")
         self.assertEqual(result["sides"]["baseline"]["checks"]["pack:ink.digest"], "not_applicable")
         stale = provenance.verify(card, pack=old[0])
@@ -276,6 +321,13 @@ class ProvenanceTests(unittest.TestCase):
         card = json.loads(self.call("provenance", self.root, "--json"))
         self.assertEqual(card["harness"]["codex"]["version"], "codex-cli 0.175.0")
         self.assertIsNone(card["environment"]["blender_version"])
+        _script(self.codex, "codex-cli 0.175.0")
+        result = provenance.verify(card, model="test-model", effort="medium", blender=self.blender,
+                                   codex="codex", no_layerfs=True)
+        self.assertEqual(result["status"], "incomplete")
+        self.assertIn("environment", result["unverified"])
+        self.assertIn("environment", provenance.verify_summary(result))
+        self.assertNotIn("已验证匹配", provenance.verify_summary(result))
 
 
 if __name__ == "__main__":

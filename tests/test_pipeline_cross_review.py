@@ -7,12 +7,11 @@ from unittest.mock import patch
 from PIL import Image
 
 import test_pipeline
-from strata import casefiles as cf, cross_review, dispatch, pipeline, review_views
+from strata import casefiles as cf, cross_review, dispatch, isolation, pipeline, review_views, reviews, trials
 
 
 class CrossReview(unittest.TestCase):
     def test_single_view_source_pixels_are_checked_even_with_consistent_metadata(self):
-        from strata import reviews
         from strata.dispatch import package
 
         pipeline.author(self.left, self.trial.case, "v0")
@@ -61,6 +60,53 @@ class CrossReview(unittest.TestCase):
 
     def verify(self):
         return cross_review.verify(self.root, self.left, self.right)
+
+    def controlled(self):
+        cf.prepare(self.trial.opts[0], self.right, *self.trial.opts[2:])
+        trials.prepare(self.root, self.left, self.right, "repeat")
+        for run in (self.left, self.right):
+            pipeline.author(run, cf.load_case(run), "v0")
+
+    def test_registered_reviews_require_planned_cli(self):
+        self.controlled()
+        binary = self.trial.cli / "bin/codex"
+        binary.write_text("changed")
+        with self.assertRaisesRegex(ValueError, "Codex"):
+            reviews.review(self.trial.v0, self.trial.case)
+        with self.assertRaisesRegex(ValueError, "Codex"):
+            self.compare()
+        self.assertEqual(len(self.trial.launched), 2)
+        binary.write_bytes(b"")
+        reviews.review(self.trial.v0, self.trial.case)
+        self.assertEqual(self.compare()["state"], "complete")
+
+    def test_registered_comparison_rechecks_cli_after_transient_failure(self):
+        self.controlled()
+        self.trial.mode = "transient"
+
+        def change(*args, **kwargs):
+            argv = self.trial.command(*args, **kwargs)
+            (self.trial.cli / "bin/codex").write_text("changed")
+            return argv
+
+        with patch.object(isolation, "command", change), self.assertRaisesRegex(ValueError, "Codex"):
+            self.compare()
+        self.assertTrue(dispatch.verify(self.job / "1")["transient"])
+        self.assertFalse((self.job / "2").exists())
+        self.assertEqual(len(self.trial.launched), 3)
+
+    def test_registered_reviews_reject_different_probe_even_after_cli_restored(self):
+        self.controlled()
+
+        def unexpected_probe(*args):
+            return dict(self.trial.probe(*args), harness_sha256="a" * 64)
+
+        with patch.object(isolation, "probe", unexpected_probe):
+            with self.assertRaisesRegex(ValueError, "Codex"):
+                reviews.review(self.trial.v0, self.trial.case)
+            with self.assertRaisesRegex(ValueError, "Codex"):
+                self.compare()
+        self.assertEqual(len(self.trial.launched), 2)
 
     def test_blind_package_both_directions_and_idempotence(self):
         self.pair()

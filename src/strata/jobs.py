@@ -34,6 +34,8 @@ def new_job(folder, role, case):
             link = folder.parent.parent / LINK
             if link.exists() or link.is_symlink():
                 record["experiment_sha256"] = read(link)["sha256"]
+        if role == "compare" and (folder.parent / "plan.json").is_file():
+            record["experiment_sha256"] = sha(folder.parent / "plan.json")
         save(path, record)
     return deadline_for(folder, role, case)
 
@@ -355,6 +357,25 @@ def quota_blocked(jobs):
     return False
 
 
+def _guard_trial(folder, role, case, prompt, deadline, probe):
+    from . import briefs, trials
+
+    parent = folder.parent
+    if role == "compare":
+        # 跨工单比较的目录由主持端指定，普通返修比较没有实验计划。
+        planned = read(folder / "clock.json").get("experiment_sha256")
+        if planned or (parent / "plan.json").exists():
+            require(not planned or planned == sha(parent / "plan.json"), "比较预案已变动")
+            _, _, cases = trials.load(parent, live=True, probe=probe)
+            require(cases["baseline"] == case, "比较工单与预案不符")
+    elif parent.name == "v0":
+        task = read(parent / "task.json")
+        planned = trials.guard(parent.parent, case, task, probe=probe)
+        require(planned == read(parent / "author/clock.json").get("experiment_sha256")
+                and (role != "author" or prompt == briefs.author_prompt(case, task, utc(deadline))),
+                "派发前预案或任务已变动")
+
+
 def launch(folder, role, work, case, prompt, deadline, cancel=None, *, expected, resume_thread=None, peers=()):
     """相同目录只复核，不重新消费。临时故障最多在同一截止时间前再试一次。"""
     blender = Path(case["blender"])
@@ -387,15 +408,10 @@ def launch(folder, role, work, case, prompt, deadline, cancel=None, *, expected,
                     require({k: v for k, v in probe["retry_files"].items()
                              if not k.startswith("studies/")} == expected,
                             "临时故障后作者交接或工作文件已变动，停止自动重试")
-            if role == "author" and folder.parent.name == "v0":
-                from . import briefs, trials
-                task = read(folder.parent / "task.json")
-                planned = trials.guard(folder.parent.parent, case, task)
-                require(planned == read(folder / "clock.json").get("experiment_sha256")
-                        and prompt == briefs.author_prompt(case, task, utc(deadline)),
-                        "派发前预案或任务已变动")
+            _guard_trial(folder, role, case, prompt, deadline, probe)
             config = case["runtime"].get("layerfs") if role == "author" else None
-            require(not quota_blocked(peers), "同轮审核已遇到限流或额度不足，暂停派发")
+            # 同一条错误可同时含断流与限流提示。保留旧收据的暂态判定，重试前也检查本角色。
+            require(not quota_blocked((folder, *peers)), "已遇到限流或额度不足，暂停派发")
             history = folder / f"history-{number}"
             home = folder / f"session-{number}"
             reuse = resume_thread and home.is_dir() and number == "2"

@@ -91,8 +91,10 @@ class Trial(unittest.TestCase):
         self.enterContext(patch.object(isolation, "LOCK", lock))
         self.enterContext(patch.object(inspection, "local", self.native))
 
-    def probe(self, work, *unused):
-        return {"marker": "STRATA_ISOLATED " + isolation.fingerprint(work)}
+    def probe(self, work, role=None, blender=None, config=None):
+        cli = isolation.runtime((config or self.opts[-1])["codex"])
+        return {"marker": "STRATA_ISOLATED " + isolation.fingerprint(work),
+                "harness_sha256": cf.sha(cli / "bin/codex")}
 
     def native(self, work, blender, args, log, *unused):
         self.assertFalse((work / "ref").exists())
@@ -1381,6 +1383,30 @@ class Trial(unittest.TestCase):
         with patch.object(dispatch, "run", change), self.assertRaisesRegex(ValueError, "重试时"):
             self.draft()
         self.assertFalse((self.v0 / "author/2").exists())
+
+    def test_quota_overrides_transient_service_error_before_retry(self):
+        self.mode = "transient"
+        for i, message in enumerate(("stream disconnected before completion: usage_limit_reached",
+                                     "rate-limit exceeded, server overloaded")):
+            run = self.root / f"quota-{i}"
+            cf.prepare(self.opts[0], run, *self.opts[2:])
+            case = cf.load_case(run)
+
+            def mixed_error(*args, **kwargs):
+                argv = self.command(*args, **kwargs)
+                argv[2] = argv[2].replace("HTTP 503 Service unavailable", message)
+                return argv
+
+            with self.subTest(message=message), patch.object(isolation, "command", mixed_error):
+                for _ in range(2):
+                    with self.assertRaisesRegex(ValueError, "限流"):
+                        pipeline.author(run, case, "v0")
+                job = run / "v0/author"
+                # 保留旧收据的暂态判定，派发策略优先采信已核验的额度错误。
+                self.assertTrue(dispatch.verify(job / "1")["transient"])
+                self.assertTrue(jobs.quota_blocked([job]))
+                self.assertFalse((job / "probe-2.json").exists())
+                self.assertFalse((job / "2").exists())
 
     def test_single_transient_retry_and_stop(self):
         self.mode = "transient"

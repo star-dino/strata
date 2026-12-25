@@ -21,7 +21,7 @@ def _run_line(argv, *, cwd="/", timeout=5):
         proc = subprocess.run(argv, cwd=cwd, stdin=subprocess.DEVNULL,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True, timeout=timeout)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, UnicodeError):
         return None
     if proc.returncode != 0:
         return None
@@ -63,7 +63,7 @@ def host_gpu():
             cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, timeout=3,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, UnicodeError):
         return None
     if proc.returncode != 0:
         return None
@@ -94,7 +94,7 @@ def strata_repo(base_sha256):
             text=True, timeout=3,
         )
         dirty = bool(status.stdout.strip()) if status.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, UnicodeError):
         dirty = None
     return {"commit": commit, "dirty": dirty}
 
@@ -410,18 +410,21 @@ def _context(card, side):
     }
 
 
-def _status(mismatches):
+def _status(mismatches, unverified):
     if any(m["severity"] == "breaking" for m in mismatches):
         return "stale"
+    if unverified:
+        return "incomplete"
     return "env_changed" if mismatches else "verified"
 
 
 def verify(card, *, pack=None, model=None, effort=None, blender=None, codex=None,
            layerfs_bin=None, no_layerfs=False, check_host=True):
-    """用同一组当前实测值分别核对两侧。缺失的可选记录不当作匹配或漂移。"""
+    """分别核对两侧。关键摘要或实测值缺失时保留缺证，工具版本文字仅作补充。"""
     validate_card(card)
     records = {side: _context(card, side) for side in _SIDES}
     checks = {side: {} for side in _SIDES}
+    missing = {side: set(card["experiment"].get("unverified", ())) for side in _SIDES}
     mismatches = []
 
     def check(scope, field, recorded, current, *, severity="breaking", optional=False, applies=None):
@@ -431,8 +434,10 @@ def verify(card, *, pack=None, model=None, effort=None, blender=None, codex=None
             old = recorded(record)
             if applies is not None and side not in applies:
                 state = "not_applicable"
-            elif optional and (old is None or current is None):
+            elif old is None or current is None:
                 state = "unknown"
+                if not optional:
+                    missing[side].add(field)
             elif old == current:
                 state = "match"
             else:
@@ -447,56 +452,67 @@ def verify(card, *, pack=None, model=None, effort=None, blender=None, codex=None
 
     check("harness", "strata.base_sha256", lambda r: r["strata"].get("base_sha256"), base.identity())
 
-    if pack is not None:
-        live = capabilities.inspect(Path(pack))
+    live_packs = {}
+    paths = [pack] if isinstance(pack, (str, Path)) else pack or ()
+    for path in paths:
+        live = capabilities.inspect(Path(path))
         name = live["name"]
+        require(name not in live_packs, f"重复指定能力包 {name}")
+        live_packs[name] = live
+    names = set(live_packs).union(*(record["packs"] for record in records.values()))
+    subject = card["capabilities"].get("subject")
+    for name in sorted(names):
+        live = live_packs.get(name)
         prefix = f"pack:{name}"
         targets = [side for side, record in records.items() if name in record["packs"]]
-        subject = card["capabilities"].get("subject")
         # 受控替换的唯一变量只核对候选版，删除实验则只核对基线版。
         if subject and subject["name"] == name:
             targets = targets[-1:]
         if not targets:
-            check("capability", prefix, lambda r: None, capabilities._digest(live))
-        else:
-            def pack_field(key, value):
-                check("capability", f"{prefix}.{key}", lambda r: r["packs"].get(name, {}).get(key),
-                      value, applies=targets)
+            check("capability", prefix, lambda r: name in r["packs"], True)
+            continue
 
-            pack_field("digest", capabilities._digest(live))
-            for key in ("files", "kind", "bind"):
-                pack_field(key, live[key])
-            for change in mismatches:
-                if change["field"] == f"{prefix}.files":
-                    old, new = change["recorded"], change["current"]
-                    changed = sorted(k for k in old.keys() | new.keys() if old.get(k) != new.get(k))
-                    change.update(recorded={k: old.get(k) for k in changed},
-                                  current={k: new.get(k) for k in changed})
+        def pack_field(key, value):
+            check("capability", f"{prefix}.{key}", lambda r: r["packs"].get(name, {}).get(key),
+                  value, applies=targets)
 
-    if model is not None:
-        check("model", "model", lambda r: r["configured"].get("model"), model)
-    if effort is not None:
-        check("model", "effort", lambda r: r["configured"].get("effort"), effort)
+        pack_field("digest", capabilities._digest(live) if live else None)
+        if not live:
+            continue
+        for key in ("files", "kind", "bind"):
+            pack_field(key, live[key])
+        for change in mismatches:
+            if change["field"] == f"{prefix}.files":
+                old, new = change["recorded"], change["current"]
+                changed = sorted(k for k in old.keys() | new.keys() if old.get(k) != new.get(k))
+                change.update(recorded={k: old.get(k) for k in changed},
+                              current={k: new.get(k) for k in changed})
 
-    if codex is not None:
-        cli = isolation.runtime(codex) / "bin/codex"
-        check("harness", "codex.sha256", lambda r: r["codex"].get("sha256"), sha(cli), optional=True)
+    check("model", "model", lambda r: r["configured"].get("model"), model)
+    check("model", "effort", lambda r: r["configured"].get("effort"), effort)
+
+    cli = isolation.runtime(codex) / "bin/codex" if codex is not None else None
+    check("harness", "codex.sha256", lambda r: r["codex"].get("sha256"), sha(cli) if cli else None)
+    if cli:
         check("harness", "codex.version", lambda r: r["codex"].get("version"), binary_version(cli), optional=True)
 
+    binary = None
     if blender is not None:
-        path = isolation.binary(str(blender)) if not Path(blender).is_file() else Path(blender).resolve()
-        check("environment", "blender_sha256", lambda r: r["environment"].get("blender_sha256"), sha(path))
+        binary = Path(blender).resolve() if Path(blender).is_file() else isolation.binary(str(blender))
+    check("environment", "blender_sha256", lambda r: r["environment"].get("blender_sha256"),
+          sha(binary) if binary else None)
+    if binary:
         check("environment", "blender_version", lambda r: r["environment"].get("blender_version"),
-              binary_version(path), optional=True)
+              binary_version(binary), optional=True)
 
-    if no_layerfs or layerfs_bin is not None:
-        check("harness", "layerfs.enabled", lambda r: r["layerfs"]["enabled"], not no_layerfs)
-        if not no_layerfs:
-            live_lfs = layerfs.release(layerfs_bin)
-            enabled = [side for side, record in records.items() if record["layerfs"]["enabled"]]
-            for key in ("cli_sha256", "daemon_sha256"):
-                check("harness", f"layerfs.{key}", lambda r: r["layerfs"].get(key),
-                      live_lfs.get(key), applies=enabled)
+    enabled = None if layerfs_bin is None and not no_layerfs else not no_layerfs
+    check("harness", "layerfs.enabled", lambda r: r["layerfs"]["enabled"], enabled)
+    if enabled:
+        live_lfs = layerfs.release(layerfs_bin)
+        targets = [side for side, record in records.items() if record["layerfs"]["enabled"]]
+        for key in ("cli_sha256", "daemon_sha256"):
+            check("harness", f"layerfs.{key}", lambda r: r["layerfs"].get(key),
+                  live_lfs.get(key), applies=targets)
 
     if check_host:
         current_host = {
@@ -507,15 +523,21 @@ def verify(card, *, pack=None, model=None, effort=None, blender=None, codex=None
         }
         for key, value in current_host.items():
             check("environment", key, lambda r: r["environment"].get(key), value,
-                  severity="env_diff", optional=True)
+                  severity="env_diff", optional=key == "gpu")
+    else:
+        for side in _SIDES:
+            missing[side].add("host")
 
     sides = {}
     for side in _SIDES:
         relevant = [m for m in mismatches if m.get("side", side) == side]
-        sides[side] = {"status": _status(relevant), "checks": checks[side]}
+        sides[side] = {"status": _status(relevant, missing[side]), "checks": checks[side],
+                       "unverified": sorted(missing[side])}
+    unverified = sorted(set().union(*missing.values()))
     latest = card["outcome"].get("latest_record")
     return {
-        "status": _status(mismatches),
+        "status": _status(mismatches, unverified),
+        "unverified": unverified,
         "fingerprint": card["fingerprint"],
         "mode": card["experiment"]["mode"],
         "variable": card["experiment"]["variable"],
@@ -620,6 +642,7 @@ def markdown(card):
 
 def verify_summary(result):
     labels = {"verified": "已验证匹配", "env_changed": "核心匹配，但宿主环境不同（跨机复现需注意）",
+              "incomplete": "核验不完整（缺少原始证据或本次核验参数）",
               "stale": "已过期（工具/模型/Harness 已变化，需重新复验）"}
     lines = [
         f"状态：{labels[result['status']]}（{result['status']}）",
@@ -627,6 +650,8 @@ def verify_summary(result):
     ]
     if result["latest_decision"]:
         lines.append(f"原记录结论：{result['latest_decision']}")
+    if result.get("unverified"):
+        lines.append("未核验项：" + "、".join(result["unverified"]))
     for side, report in result.get("sides", {}).items():
         missing = [key for key, state in report["checks"].items() if state == "unknown"]
         lines.append(f"- {side} {report['status']}" + (f"（缺证 {', '.join(missing)}）" if missing else ""))

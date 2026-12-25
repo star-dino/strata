@@ -31,7 +31,7 @@ def configure(parser):
             p.add_argument("--role", default="author", choices=["author", "visual", "engineering", "compare"])
         elif key == "verify-provenance":
             p.add_argument("file", type=Path, help="由 provenance --json 导出的 JSON 复现声明")
-            p.add_argument("--pack", type=Path, action=capabilities.SinglePath, help="核对当前能力包是否改动")
+            p.add_argument("--pack", type=Path, action="append", help="核对当前能力包，可重复指定不同包")
             p.add_argument("--model", help="核对当前模型 ID")
             p.add_argument("--effort", choices=settings.EFFORTS, help="核对当前推理强度")
             p.add_argument("--blender", help="核对当前 Blender 可执行文件")
@@ -40,9 +40,9 @@ def configure(parser):
             history.add_argument("--layerfs", type=Path, action=capabilities.SinglePath,
                                  help="核对当前 LayerFS 可执行文件")
             history.add_argument("--no-layerfs", action="store_true", help="按关闭 LayerFS 核对")
-            p.add_argument("--no-host", action="store_true", help="跳过 OS/Python/GPU 宿主差异提示")
+            p.add_argument("--no-host", action="store_true", help="跳过宿主核验，仅作局部检查")
             p.add_argument("--json", action="store_true", help="输出结构化核验结果")
-            p.add_argument("--strict", action="store_true", help="检测到核心变化（stale）时返回失败")
+            p.add_argument("--strict", action="store_true", help="核心变化或核验不完整时返回失败")
         elif key != "check":
             p.add_argument("root", type=Path, help="仓外独立实验目录")
         if key in ("check", "plan", "observe"):
@@ -69,6 +69,26 @@ def configure(parser):
                 p.add_argument("--" + name, required=True)
             p.add_argument("--preference", choices=(*trials.SIDES, "tie", "unknown"), default="unknown",
                            help="人工选稿，与模型评审分开")
+
+
+def _check_builds(root, plan, runs):
+    """只查已派发的本地证据，回查旧计划不要求当前机器仍安装原构建。"""
+    def verify(job, expected_base):
+        if not (job / "1").exists():
+            return
+        clock = read(job / "clock.json")
+        require(clock.get("base_sha256") == expected_base, "派发基座与实验计划不符")
+        for number in ("1", "2"):
+            if (job / number).exists():
+                probe = read(job / f"probe-{number}.json")
+                # 老探针只记录了挂载信息。
+                if "harness_sha256" in probe:
+                    require(probe["harness_sha256"] == plan["codex_sha256"], "Codex 构建与实验计划不符")
+
+    for side, run in runs.items():
+        for role in ("author", "visual", "engineering"):
+            verify(run / "v0" / role, plan[side]["base_sha256"])
+    verify(root / "compare", plan["baseline"]["base_sha256"])
 
 
 def _verified_source(run, case, entry, digest):
@@ -98,10 +118,10 @@ def _verified_source(run, case, entry, digest):
     return result
 
 
-def _events(data, key):
+def _attempts(data, key):
     item = data.get(key, {})
     usage = item.get("usage", item) or {}
-    return [row["events_sha256"] for row in usage.get("attempts", [])]
+    return [{k: v for k, v in row.items() if k != "estimated_cost"} for row in usage.get("attempts", [])]
 
 
 def _records(root, current):
@@ -119,8 +139,8 @@ def _records(root, current):
         if (evidence["comparison"] or {}).get("report"):
             require(current["comparison"] == evidence["comparison"], "取舍所依据的盲评已变化")
         for key in (*trials.SIDES, "comparison_usage"):
-            old = _events(evidence, key)
-            require(_events(current, key)[:len(old)] == old, "取舍所依据的派发已变化")
+            old = _attempts(evidence, key)
+            require(_attempts(current, key)[:len(old)] == old, "取舍所依据的派发已变化")
         rows.append(row)
     return rows
 
@@ -132,6 +152,8 @@ def report(root, rates=None, *, loaded=None):
     digest = sha(root / "plan.json")
     result = {"plan": plan, "plan_sha256": digest, "comparison": None}
     controlled = plan["mode"] == "controlled"
+    if controlled:
+        _check_builds(root, plan, runs)
     threads = []
     for side, run in runs.items():
         case = cases[side]
@@ -252,6 +274,8 @@ def run(args):
             print(provenance.verify_summary(result), end="")
         if args.strict and result["status"] == "stale":
             raise ValueError("复现声明已过期，请按当前能力包、模型或 Harness 重新复验")
+        if args.strict and result["status"] == "incomplete":
+            raise ValueError("复现声明存在未核验项，请补充参数或重新复验")
         return
     elif args.action in ("check", "plan", "observe"):
         root = None if args.action == "check" else args.root.expanduser().resolve()
@@ -283,6 +307,7 @@ def run(args):
                 if live and any(root.glob("record-*.json")):
                     report(root, loaded=loaded)
                 elif plan["mode"] == "controlled":
+                    _check_builds(root, plan, runs)
                     for side, path in runs.items():
                         _verified_source(path, cases[side], plan[side], sha(root / "plan.json"))
                 with redirect_stdout(sys.stderr):

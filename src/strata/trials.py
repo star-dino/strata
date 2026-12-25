@@ -93,8 +93,7 @@ def _environment(case):
     config = case["runtime"]
     if history := config.get("layerfs"):
         require(layerfs.release(history["binary"]) == history, "LayerFS 构建已变动")
-    cli_bin = isolation.runtime(config["codex"]) / "bin/codex"
-    return sha(cli_bin), provenance.binary_version(cli_bin)
+    return isolation.runtime(config["codex"]) / "bin/codex"
 
 
 def _entry(run, case):
@@ -176,7 +175,8 @@ def prepare(root, left, right, variable, stages=(None, None)):
     if controlled:
         _variation(a, b, plan)
         require(plan["baseline"]["seed"] == plan["candidate"]["seed"], "阶段源码或交接不同")
-        plan["codex_sha256"], plan["codex_version"] = _environment(a)
+        cli = _environment(a)
+        plan["codex_sha256"], plan["codex_version"] = sha(cli), provenance.binary_version(cli)
         plan["codex_flags"] = list(isolation.CODEX[1:])
     else:
         for field in ("seed", "prompt_sha256"):
@@ -189,7 +189,7 @@ def prepare(root, left, right, variable, stages=(None, None)):
     return plan
 
 
-def load(root, *, live=False):
+def load(root, *, live=False, probe=None):
     digest = sha(root / "plan.json")
     require((root / "plan.sha256").read_text() == digest, "实验计划已变动")
     plan = read(root / "plan.json")
@@ -211,9 +211,12 @@ def load(root, *, live=False):
         else:
             task = _task_entry(run, case, None, False)
             require(task.items() <= plan[side].items(), "回顾登记后任务或起点发生变化")
-    if live and plan["mode"] == "controlled":
-        codex_sha, _ = _environment(cases["baseline"])
+    if (live or probe is not None) and plan["mode"] == "controlled":
+        # 只核对已登记的摘要，避免在宿主上运行被替换的执行端。
+        codex_sha = sha(_environment(cases["baseline"]))
         require(codex_sha == plan["codex_sha256"], "Codex 构建已变动")
+        if probe is not None:
+            require(probe.get("harness_sha256") == codex_sha, "Codex 隔离探针与登记构建不符")
     return plan, runs, cases
 
 
@@ -223,14 +226,14 @@ def verify_task(item, case, task):
             "实际作者任务或阶段快照与预案不符")
 
 
-def guard(run, case, task):
-    """所有登记过的初稿（包括常规 draft 及自动重试）都走同一核验。"""
+def guard(run, case, task, *, probe=None):
+    """已登记的初稿及其常规审核在每次实派发前复核预案。"""
     link = run / LINK
     if not link.exists() and not link.is_symlink():
         require(not (run / SEAL).exists() and not (run / SEAL).is_symlink(), "实验登记指针缺失")
         return None
     pointer = read(link)
-    plan, runs, cases = load(Path(pointer["root"]), live=True)
+    plan, runs, cases = load(Path(pointer["root"]), live=True, probe=probe)
     require(plan["mode"] == "controlled" and run in runs.values(), "工单未登记在该实验")
     side = next(s for s in SIDES if runs[s] == run)
     require(case == cases[side], "已加载工单与登记内容不符")

@@ -47,6 +47,27 @@ class Experiment(unittest.TestCase):
     def draft(self, run, **kw):
         pipeline.author(run, cf.load_case(run), "v0", **kw)
 
+    def test_controlled_report_rejects_drift_in_any_dispatch(self):
+        self.prepare(self.right)
+        self.pair()
+        self.draft(self.left)
+        self.draft(self.right)
+        reviews.review(self.t.v0, self.t.case)
+        self.call("compare", self.root)
+        for job in [self.t.v0 / "author", self.t.v0 / "visual", self.t.v0 / "engineering",
+                    self.right / "v0/author", self.root / "compare"]:
+            with self.subTest(job=job):
+                probe = job / "probe-1.json"
+                saved = probe.read_bytes()
+                probe.write_text(json.dumps(dict(cf.read(probe), harness_sha256="f" * 64)))
+                with self.assertRaisesRegex(ValueError, "Codex 构建"):
+                    experiment.report(self.root)
+                probe.write_bytes(saved)
+        clock = self.root / "compare/clock.json"
+        clock.write_text(json.dumps(dict(cf.read(clock), base_sha256="f" * 64)))
+        with self.assertRaisesRegex(ValueError, "派发基座"):
+            self.call("provenance", self.root, "--json")
+
     def test_blind_review_cannot_reuse_a_visual_review_thread(self):
         self.prepare(self.right)
         self.pair()
@@ -298,6 +319,39 @@ class Experiment(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "盲评"):
             self.call("compare", self.root)
         self.assertEqual(len(self.t.launched), 3)
+
+    def test_record_pins_first_attempt_after_retry_but_allows_repricing(self):
+        from strata.dispatch import runner
+        from test_pipeline_usage import simulated_usage
+
+        self.prepare(self.right)
+        self.pair()
+        self.t.mode = "transient"
+
+        def retry(*args, **kwargs):
+            argv = self.t.command(*args, **kwargs)
+            self.t.mode = None
+            return argv
+
+        with patch.object(isolation, "command", retry):
+            self.draft(self.left)
+        with simulated_usage(80):
+            self.draft(self.right)
+        self.call("record", self.root, "--scope", "test", "--reason", "one", "--limitations", "two",
+                  "--decision", "retest", "--rates", 1, 1, 1)
+        report = json.loads(self.call("report", self.root, "--json", "--rates", 2, 2, 2))
+        self.assertEqual(report["candidate"]["usage"]["totals"]["estimated_cost"], .00024)
+        self.assertEqual([a["state"] for a in report["baseline"]["usage"]["attempts"]], ["failed", "completed"])
+
+        # 首次尝试的事件未变，进程收据和对应状态已一起重算，单次 verify 仍能通过。
+        attempt = self.left / "v0/author/1"
+        process = cf.read(attempt / "process.json")
+        process["elapsed_seconds"] += 1
+        (attempt / "process.json").write_text(json.dumps(process))
+        (attempt / "status.json").write_text(json.dumps(runner._assess(attempt)))
+        self.assertTrue(runner.verify(attempt)["transient"])
+        with self.assertRaisesRegex(ValueError, "取舍所依据的派发已变化"):
+            self.call("report", self.root)
 
     def test_retry_rechecks_entire_plan(self):
         self.prepare(self.right)
