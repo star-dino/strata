@@ -1,0 +1,15 @@
+name = "integration"
+purpose = "分别生成用量统计与轨迹摘要，核对两份报告是否覆盖相同的工单集合。"
+
+[[stage]]
+id = "cost"
+kind = "script"
+
+[[stage]]
+id = "trace"
+kind = "script"
+
+[[stage]]
+id = "report"
+kind = "script"
+requires = ["cost", "trace"]

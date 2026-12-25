@@ -12,9 +12,18 @@ A **capability** can take the form of a style guide, a measurement tool, a promp
 
 Bring reference images and a visual brief. Supply a base mesh or start from scratch. Strata uses separate Codex CLI sessions for production and review. You get a still, an editable scene, and a build script. Compare consecutive versions in a blind review or rebuild the scene from source in a clean directory. Each run supports a draft and up to two revisions.
 
-**In development · A catalog of tested capabilities**
+## Choose a starting point
 
-Blender is our first case study. We aim to keep the core small, let official and community authors maintain their own capabilities, and tie verification to specific versions. The project is experimental. A community catalog and automatic model recommendations are not yet available. CLI messages and reports are in Chinese.
+| Goal | First step |
+| --- | --- |
+| Make a still | [Prepare and preview a run](#quick-start) before spending quota on production and review. |
+| Continue work or recover a version | [Check the run](#continue-existing-work), then choose a [session](docs/sessions.md), [source checkpoint](docs/workflows.md#阶段快照), or [LayerFS branch](docs/storage.md#分支与回退). |
+| Check a delivery | [Re-render and rebuild](#reproduce-a-render) in a clean directory without calling a model. |
+| Test a capability | [Read existing traces](docs/experiments.md#从已有轨迹选择辅助). For a fresh comparison, lock one variable with `experiment plan` before blind review. |
+| Run several comparisons | Preview registered pairs with [`batch plan`](docs/batch.md). Only `batch run` spends model quota. |
+| Reuse a workflow or a finding | Track handoffs and human choices with [`workflow`](docs/workflow-ledger.md). [Check the recorded versions](docs/experiments.md#复用结论前核对版本) before relying on a finding. |
+
+Blender is our first application. [Offline scripts](docs/steps.md) run without Blender or a model login. Workflows and local batches are experimental. A community catalog and automatic model recommendations are planned. The CLI, reports and detailed guides are in Chinese.
 
 [Quick start](#quick-start) · [Compatibility](#versions-and-compatibility) · [Results](#results) · [Configuration](#configuration) · [Testing a capability](#testing-a-capability) · [Advanced workflows (中文)](docs/workflows.md) · [Project direction (中文)](docs/direction.md) · [Contributing (中文)](CONTRIBUTING.md) · [Development and testing](#development-and-testing) · [MIT license](LICENSE)
 
@@ -29,6 +38,19 @@ Blender is our first case study. We aim to keep the core small, let official and
 | Revision | A fresh session revises the scene based on feedback. Alongside the visual and engineering reviews, a separate reviewer compares the two consecutive versions randomly labeled A and B. | Which details improved and which were lost |
 
 For example, moving a character’s bangs can make the eyes easier to see while flattening the layers of hair. The comparison report records both effects. Strata matches A and B to their version numbers only after the reviews finish.
+
+## Continue existing work
+
+Check the active checkout with `./strata root` and its runtime digest with `./strata base`. For an existing run, start with `./strata status "$RUN"`. Keep the original directory and raw events private.
+
+| What you have | Next step |
+| --- | --- |
+| A complete base mesh or self-contained scene | [Pin it by name](docs/workflows.md#按名接续指定底模) with `--pinned-base` when preparing a new run. |
+| A base mesh and a build script | [Start from source](docs/workflows.md#从阶段源码开始初稿) on the original mesh to avoid applying edits twice. |
+| A detail you want to keep | [Record feedback](docs/workflows.md#作品资料库) and send just the approved crop and instructions as [author materials](docs/workflows.md#按需给作者增加材料). |
+| A formal delivery | [Reproduce the render](#reproduce-a-render) or run `review` before [revising](#revise-and-compare-versions). |
+| An interrupted run | Check [recovery conditions](docs/sessions.md) or save a [source checkpoint](docs/workflows.md#阶段快照) for separate work. |
+| An archive on another machine | [Verify the restored copy](docs/storage.md). Use only one dispatch host per batch. |
 
 ## Quick start
 
@@ -53,6 +75,8 @@ If you linked `strata` into your PATH, run `strata root` from any directory. It 
 | [Codex CLI](https://github.com/openai/codex) | Current agent harness. Earlier isolation tests used 0.179.0. Version 0.180.0 passed nine offline isolation tests. These checks do not exercise online models. | `[tools].codex` or `--codex` |
 | Antigravity CLI (AGY) | Planned. Dispatch, event handling, and session retention still need an adapter. | No switch yet. `--codex` selects a Codex installation only. |
 | Model and reasoning effort | Availability depends on your account and harness. Evaluate each capability on the relevant model and task. | `[model].name` and `reasoning_effort`, or `--model` and `--effort` |
+
+See [versioned test results](docs/compatibility.md#现有记录) for isolation, batch and rebuild checks. The batch tests use real Blender and LayerFS installations with simulated model responses.
 
 **Requirements for the current still-image workflow**
 
@@ -138,6 +162,8 @@ The draft and revision previews report `brief_sha256` and `delivery_sha256` for 
 ## Results
 
 Open `$RUN/v0/snapshot/render.png` to see the image, then read `$RUN/v0/result.md`. For programmatic access, read `decision.json` alongside the report.
+
+To study how authors reassess their own work, preserve the initial answer and resume the original thread ID in an isolated copy of its session and working files. Record subsequent events separately. Fresh reviewers only test independent assessment. Keep session files, raw logs and follow-ups local and out of deliverables, author inputs and review packages.
 
 ```text
 run-001/
@@ -233,11 +259,13 @@ Preparation records the Blender executable checksum and Codex path. Keep older i
 
 **To measure a capability’s contribution, run the same task without it.** A revision starts with the previous work and feedback, so it cannot serve as an independent control.
 
-1. Choose one intended improvement and one strength to preserve. For example, check the jawline in profile and the expression from the front.
-2. Prepare separate baseline and candidate runs. Hold inputs, model, reasoning effort, and budgets constant except for the single variable under test.
+1. [Review existing traces](docs/experiments.md#从已有轨迹选择辅助) to see what the author solved unaided. Choose one intended improvement and one strength to preserve. For example, check the jawline in profile and the expression from the front.
+2. If a new comparison is needed, prepare separate baseline and candidate runs. Hold inputs, model, reasoning effort, and budgets constant except for the single variable under test.
 3. Report blind preferences, rebuild results, time spent, and failed attempts separately. Inconclusive results and regressions are useful too.
 
-The CLI compares consecutive versions within a run. For comparisons across runs, arrange the blind review separately and keep the label mapping private. See the [contribution guide](CONTRIBUTING.md) and [project direction](docs/direction.md) in Chinese.
+For [one pair](docs/experiments.md#在制作之前锁定对照), register two fresh runs with `experiment plan`. The independent blind review from `experiment compare` stays in the experiment directory. Read `experiment report` and document your decision with `experiment record`.
+
+[Local batches](docs/batch.md) accept only registered pairs that start from the original inputs and have yet to run. `--jobs` limits concurrent pairs. A detected rate limit or missing evidence stops new claims. Work in flight may finish. Check `batch status`, usage and the original runs before continuing. See the [contribution guide](CONTRIBUTING.md) for reporting requirements.
 
 ## Repository layout
 
@@ -246,6 +274,7 @@ strata/
 ├── strata                       # Command-line entry point
 ├── configs/                     # Example machine and project TOML files
 ├── docs/                        # Project direction and compatibility checks
+├── workflows/                   # Example workflows and handoffs
 ├── CONTRIBUTING.md              # Contribution and experiment guidelines
 ├── src/
 │   ├── cli.py                   # Project creation and command routing
@@ -254,6 +283,16 @@ strata/
 │       ├── core/                # Project templates copied by init
 │       ├── dispatch/            # CLI processes, event logs, and blind review packages
 │       ├── tools/               # Blender, geometry checks, and image comparisons
+│       ├── styles/              # Optional author style guides
+│       ├── workflow.py          # Stage declarations, choices, and execution records
+│       ├── steps.py             # Offline scripts and independent checks
+│       ├── base.py              # Runtime digests and frozen copies
+│       ├── checkpoint.py        # Source checkpoints and restoration
+│       ├── layerfs.py           # Author history and branches
+│       ├── experiment.py        # Controlled comparisons, usage, and decisions
+│       ├── batch.py             # Local scheduling and recovery
+│       ├── provenance.py        # Export and verification of provenance cards
+│       ├── controller.py        # Persistent research sessions
 │       ├── settings.py          # Configuration and argument validation
 │       ├── casefiles.py         # Run inputs and delivery snapshots
 │       ├── briefs.py            # Author and reviewer instructions
@@ -279,7 +318,10 @@ The `init` command only creates a project. Starting a session also requires a va
 
 **Can I retry an interrupted run?**
 
-First run `./strata status "$RUN"`. Wait if the scheduler still holds the lock or the process is alive. If an external failure interrupted the first attempt, all related processes have exited and the original deadline has yet to pass, append `--recover-interrupted` to the original `draft`, `repair` or `review` command. This allows one new session with the original deadline and preserves the interrupted stream. Authors resume with the verified working files and studies. Reviewers receive the same package as before. A timeout, a final answer or missing evidence precludes recovery.
+Run `./strata status "$RUN"`. Confirm an external interruption on the first attempt, no active process or lock, time left before the original deadline, and no final answer. Check the [recovery requirements](docs/sessions.md) before spending quota. One recovery attempt is allowed. The original event stream and session are retained. If the run started from a checkpoint, you can omit `--checkpoint` during recovery.
+
+- With a complete interruption receipt and session digest, an author can append `--resume-thread "$THREAD"` to the original `draft` or `repair` command to select the verified thread. Drafts in preregistered comparisons cannot use this option.
+- For a fresh session, append `--recover-interrupted`. Authors inherit the verified workspace. The `review` and `experiment compare` commands always use fresh sessions with the original review materials.
 
 **Which files can I share?**
 
@@ -289,7 +331,7 @@ If the model service returns no model ID, the records can only confirm which mod
 
 ## Development and testing
 
-You can keep local development notes in `private/` at the repository root. Git ignores this directory, so back it up separately. Keep projects, assets, and runs outside the repository. To share the source, review the file list with `git ls-tree -r --name-only HEAD`, then export the reviewed commit with `git archive --format=zip --prefix=strata/ -o ../strata.zip HEAD`. Ignore rules do not apply to tracked files.
+Keep projects, assets, runs, development notes and raw logs outside the repository and back them up separately. To share the source, review the file list with `git ls-tree -r --name-only HEAD`, then export the reviewed commit with `git archive --format=zip --prefix=strata/ -o ../strata.zip HEAD`. Ignore rules do not apply to tracked files.
 
 These tests do not call online models. The `all` suite includes Linux isolation tests. Run the Blender integration tests separately with the exported `BLENDER_BIN` or Blender on your PATH.
 
@@ -298,8 +340,10 @@ bash tests/run_tests.sh core       # Project creation and overwrite protection
 bash tests/run_tests.sh tools      # Geometry and image tools
 bash tests/run_tests.sh dispatch   # Mock sessions, event validation, and blind review packages
 bash tests/run_tests.sh pipeline   # Settings and simulated production, review, and revision
+bash tests/run_tests.sh isolation  # Linux isolation and recovery. See compatibility notes for LayerFS.
 bash tests/run_tests.sh all        # All of the above plus Linux isolation tests
 bash tests/run_tests.sh tools --real
+STRATA_TEST_LAYERFS="$(command -v layerfs)" bash tests/run_tests.sh pipeline
 ```
 
 Run the relevant tests before submitting changes. When reporting a problem, include steps to reproduce it, dependency versions, and error messages with private details removed.

@@ -18,6 +18,7 @@ from pathlib import Path
 from .events import check_request, read_events
 
 FILES = ("request.json", "prompt.txt", "run.events.jsonl", "stderr.log", "process.json", "answer.txt")
+READ_SIZE = 65536
 
 
 def _now():
@@ -108,10 +109,11 @@ def _released(path):
         return False
 
 
-def _pump(proc, data, stdout, stderr, deadline, cancel, receipt, observer=None):
+def _pump(proc, data, stdout, stderr, deadline, cancel, receipt, observer, started_ns):
     # 三条流全走匿名管道。盲审子进程从 /proc/self/fd 看不到宿主证据路径。
     pending = memoryview(data)
     drain_until = None
+    offset = 0
     with selectors.DefaultSelector() as sel:
         for pipe, dest in ((proc.stdout, stdout), (proc.stderr, stderr), (proc.stdin, None)):
             os.set_blocking(pipe.fileno(), False)
@@ -141,10 +143,16 @@ def _pump(proc, data, stdout, stderr, deadline, cancel, receipt, observer=None):
                         if pending:
                             continue
                     else:
-                        chunk = os.read(key.fd, 65536)
+                        chunk = os.read(key.fd, READ_SIZE)
                         if chunk:
+                            # 按宿主实际读到的块计时，不改官方字节，也不把历史提交耗时算进本块。
+                            if key.data is stdout:
+                                elapsed = time.monotonic_ns() - started_ns
                             key.data.write(chunk)
                             key.data.flush()
+                            if key.data is stdout:
+                                offset += len(chunk)
+                                receipt["stdout_arrivals"].append({"end_byte": offset, "elapsed_ns": elapsed})
                             if key.data is stdout and observer is not None:
                                 try:
                                     observer(chunk)
@@ -161,10 +169,11 @@ def _pump(proc, data, stdout, stderr, deadline, cancel, receipt, observer=None):
                     continue
 
 
-def _execute(request, work, data, env, deadline, cancel, lock_path, observer=None):
+def _execute(request, work, data, env, deadline, cancel, lock_path, observer, started_ns):
     receipt = {
         "pid": None, "start_ticks": None, "exit_code": None, "timed_out": False,
         "interrupted": False, "launch_error": "", "gpu_lock_released": None,
+        "stdout_arrivals": [],
     }
     proc = None
     with (work / "run.events.jsonl").open("xb") as out, (work / "stderr.log").open("xb") as err:
@@ -181,7 +190,7 @@ def _execute(request, work, data, env, deadline, cancel, lock_path, observer=Non
                 )
                 receipt.update(pid=proc.pid, start_ticks=_start_ticks(proc.pid))
                 _save(work / "status.json", {**receipt, "state": "running", "ok": False})
-                _pump(proc, data, out, err, deadline, cancel, receipt, observer)
+                _pump(proc, data, out, err, deadline, cancel, receipt, observer, started_ns)
         except (OSError, ValueError) as exc:
             receipt["launch_error"] = str(exc)
         except KeyboardInterrupt:
@@ -216,9 +225,31 @@ _PERMANENT = re.compile(
 )
 
 
+def _check_arrivals(rows, size, elapsed_seconds):
+    """end_byte 是原始 stdout 的累计字节数。跨块行按最后一个字节归时。"""
+    if not isinstance(rows, list):
+        raise ValueError("事件接收记录格式无效")
+    offset = elapsed = 0
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {"end_byte", "elapsed_ns"}:
+            raise ValueError("事件接收记录格式无效")
+        end, ns = row["end_byte"], row["elapsed_ns"]
+        if (type(end) is not int or not 0 < end - offset <= READ_SIZE
+                or type(ns) is not int or ns < elapsed):
+            raise ValueError("事件接收偏移或时间异常")
+        offset, elapsed = end, ns
+    # elapsed_seconds 与旧收据一样保留到微秒。
+    if offset != size or elapsed > round(elapsed_seconds * 1_000_000_000) + 500:
+        raise ValueError("事件接收记录与原始流或派发时长不符")
+
+
 def _assess(work, *, save_answer=False):
     request = _load(work / "request.json")
     process = _load(work / "process.json")
+    if "stdout_arrivals" in process:
+        # 仅在 process.json 存一份，由既有文件摘要保护；旧收据不补造时序。
+        _check_arrivals(process.pop("stdout_arrivals"), (work / "run.events.jsonl").stat().st_size,
+                        process["elapsed_seconds"])
     public, answer = read_events(work / "run.events.jsonl", model=request["model"])
     if save_answer:
         with (work / "answer.txt").open("xb") as f:
@@ -281,11 +312,11 @@ def verify(evidence: Path) -> dict:
 
 
 def run(argv, *, cwd: Path, prompt: str, evidence: Path, timeout: float, model: str, effort: str, env=None,
-        cancel=None, lock_path=Path("/tmp/base_gpu.lock"), observer=None) -> dict:
+        cancel=None, lock_path=Path("/tmp/base_gpu.lock"), observer=None, session=None) -> dict:
     """执行一次。独占建目录先于派发，已存在的尝试只能 verify，不能重复收费。"""
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("需要正数秒时限")
-    started = time.monotonic()
+    started_ns = time.monotonic_ns()
     data = prompt.encode()
     request = {
         "argv": list(map(str, argv)), "cwd": str(cwd.resolve()), "timeout": timeout,
@@ -297,8 +328,16 @@ def run(argv, *, cwd: Path, prompt: str, evidence: Path, timeout: float, model: 
         _save(evidence / "status.json", {"state": "starting", "ok": False})
         _save(evidence / "request.json", request)
         (evidence / "prompt.txt").write_bytes(data)
-        receipt = _execute(request, evidence, data, env, started + timeout, stop, lock_path, observer)
-        receipt.update(finished_at=_now(), elapsed_seconds=round(time.monotonic() - started, 6))
+        deadline = started_ns / 1_000_000_000 + timeout
+        receipt = _execute(request, evidence, data, env, deadline, stop, lock_path, observer, started_ns)
+        receipt.update(finished_at=_now(), elapsed_seconds=round((time.monotonic_ns() - started_ns) / 1_000_000_000, 6))
+        if session is not None:
+            # 摘要随进程收据保留。盲审目录随后匿名归档，收据不记录内容。
+            from ..isolation import fingerprint
+            try:
+                receipt["session_sha256"] = fingerprint(session)
+            except (OSError, ValueError) as exc:
+                receipt["launch_error"] = f"会话留存失败 {exc}"
         _save(evidence / "process.json", receipt)
         status = _assess(evidence, save_answer=True)
         _save(evidence / "status.json", status)

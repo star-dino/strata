@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: zh-CN
+reviews:
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+  auto_approvals:
+    enabled: false
+  high_level_summary_in_walkthrough: true
+  review_details: true
+knowledge_base:
+  code_guidelines:
+    filePatterns:
+      - CONTRIBUTING.md
+      - files: .github/pull_request_template.md
+        applyTo: "**/*"

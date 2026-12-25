@@ -108,13 +108,17 @@ def freeze_reference(source, target):
 def verify_reference(path, record, *, source=None):
     _check_image(path, record)
     if source is not None:
-        from PIL import Image
+        verify_source(source, record)
 
-        _plain(source)
-        with Image.open(source) as image:
-            if (list(image.size) != record["size"]
-                    or _sha(image.convert("RGBA").tobytes()) != record["rgba_sha256"]):
-                raise ValueError("工程审核参考图像素与冻结来源不一致")
+
+def verify_source(source, record):
+    from PIL import Image
+
+    _plain(source)
+    with Image.open(source) as image:
+        if (list(image.size) != record["size"]
+                or _sha(image.convert("RGBA").tobytes()) != record["rgba_sha256"]):
+            raise ValueError("审核图像素与冻结来源不一致")
 
 
 def _seal(record):

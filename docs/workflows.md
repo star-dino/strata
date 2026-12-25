@@ -2,7 +2,18 @@
 
 这些示例沿用[快速开始](../README.md#快速开始)里的 `$PROJECT`、`$RUN`、`$WORK`、`$BLENDER_BIN` 和 `$CODEX_BIN`。按需选择一节，使用新的目标目录。预览不会调用模型。正式派发和审核会使用模型额度。
 
-[阶段快照](#阶段快照) · [作品资料库](#作品资料库) · [画纸风格](#选择画纸风格) · [作者材料](#按需给作者增加材料) · [审核角度](#让视觉审核看到其他角度) · [作者历史](#layerfs-作者历史) · [研发主控](#持久研发主控)
+[流程账本](workflow-ledger.md) · [离线脚本](steps.md) · [阶段快照](#阶段快照) · [作品资料库](#作品资料库) · [画纸风格](#选择画纸风格) · [作者材料](#按需给作者增加材料) · [审核角度](#让视觉审核看到其他角度) · [作者历史](#layerfs-作者历史) · [研发主控](#持久研发主控)
+
+## 如何选择恢复方式
+
+| 目的 | 入口 | 会保留什么 |
+| --- | --- | --- |
+| 在剩余时间内完成中断的尝试 | 先查 `status`，再核对[私有会话与恢复条件](sessions.md) | 原工单和截止时间。只有符合条件的作者可指定原线程，审核使用新会话 |
+| 换一个思路继续编辑 | [阶段快照](#阶段快照)和 `draft --checkpoint` | 核准的源码及可选交接，另起作者会话 |
+| 找回某一步，尝试另一条分支 | [LayerFS 作者历史](#layerfs-作者历史) | 已记录的工作文件。派生分支与正式交付、审核记录分开 |
+| 验证已交付的版本 | [独立复现](../README.md#独立复现)或[异机恢复](storage.md#如何验收) | 在新目录检查归档、取回的内容或重建结果 |
+
+若工单已经登记进[流程账本](workflow-ledger.md)，恢复后先核对原步骤的入账情况。多对预登记的实验用[批次状态](batch.md#停发与恢复)核查领取情况，避免重复派发。
 
 ## 接手制作
 
@@ -200,11 +211,15 @@ NEXT="$WORK/run-light"
 
 `prepare` 默认查找 PATH 中的 `layerfs`。本机配置 `[tools].layerfs` 可指定安装路径，命令行 `--layerfs /绝对路径/bin/layerfs` 优先。找不到程序时建单会报错，显式传入 `--no-layerfs` 可关闭本工单的历史记录。旧工单沿用原配置。直接调用其他脚本派发作者时，需单独接入记录和挂载流程。
 
-已在 Linux x86_64 上用 LayerFS 2.0.0、Codex CLI 0.179.0 测试。需要完整发行目录（含 `bundle/linux-x86_64/layerfs-daemon`）、可用的 FUSE 3、`ip` 和原有隔离权限。Strata 记录两个二进制的摘要。请保留对应版本供恢复使用。
+早期测试使用 Linux x86_64、LayerFS 2.0.0 和 Codex CLI 0.179.0。新批次与隔离检查的[实测构建和范围](compatibility.md#现有记录)单独记录。需要完整发行目录（含 `bundle/linux-x86_64/layerfs-daemon`）、可用的 FUSE 3、`ip` 和原有隔离权限。Strata 记录两个二进制的摘要。请保留对应版本供恢复使用。
 
 每次作者派发有独立的仓外目录和常驻挂载。作者在原生工作区创作，提示词不变。基座用前置钩子串行安排命令和补丁，收到官方完成事件后核对内容，向挂载传输有变化的文件。异步命令等实际完成才记账。命令失败留下的改动也记录。起点始终由后端确认。之后即使文件时间相同也会核对完整内容摘要，内容未变时复用上一步的提交号，保留事件和步骤，不重复请求提交。列表的统计写到标准错误，工具总数还包括不触发快照的工具。其余工具在索引中关联最近完成的版本。它不记录同一命令内部的每次写入。请避免让脱离命令的后台任务继续写文件。
 
-历史包括工作区中的 Python、JSON、Markdown、TXT、Blend、PNG、JPG、JPEG 和 EXR 文件，跳过隐藏文件、缓存及顶层 `tools/`、`ref/`、`assets/`。冻结输入仍在 `$RUN/input`。每次派发的 `prompt.txt`、`request.json`、`run.events.jsonl` 和收据由 Strata 独立保留。历史索引把工具、事件行、版本与这些证据关联。原生交付、交接和盲审包沿用原清单。独立备份仍需保留。
+历史包括工作区中的 Python、JSON、Markdown、TXT、Blend、PNG、JPG、JPEG 和 EXR 文件，跳过隐藏文件、缓存及顶层 `tools/`、`ref/`、`assets/`。冻结输入仍在 `$RUN/input`。每次派发的 `prompt.txt`、`request.json`、`run.events.jsonl` 和收据由 Strata 独立保留。历史索引把工具、事件行、版本与这些证据关联。
+
+新派发的 `process.json` 另存 `stdout_arrivals`。每次读取标准输出记录累计字节数 `end_byte` 和派发起的单调时钟纳秒数 `elapsed_ns`。按原始字节逐行累计长度，取首个覆盖该行末尾的块。同一块内多行可以同刻收到。宿主接收时间无法推断模型内部的分段计算耗时。缺少记录的旧派发和未封口的中断保留未知。
+
+原生交付、交接和盲审包沿用原清单。独立备份仍需保留。
 
 ```bash
 RUN_HISTORY="$WORK/run-history"
@@ -213,8 +228,12 @@ RUN_HISTORY="$WORK/run-history"
 H="$RUN_HISTORY/v0/author/history-1"
 ./strata history list "$H"
 ./strata history list "$H" --changes-only   # 跳过起点及未变步骤，保留原步骤号
+# 核查归档时在独立副本上操作，保留所有者和权限。这里选第一次作者尝试
+COPY=$(mktemp -d "$WORK/check.XXXXXXXX")
+cp -a "$H" "$COPY/history"
+./strata history verify "$COPY/history" --attempt "$RUN_HISTORY/v0/author/1"
 # 第 0 步是起点。按列表选择含目标文件的步骤，恢复到全新目录
-./strata history restore "$H" "$WORK/part" --step 5 --path src/build.py
+./strata history restore "$COPY/history" "$WORK/part" --step 5 --path src/build.py
 ./strata history fork "$H" 5 profile
 ./strata history restore "$H" "$WORK/profile" --branch profile
 # 修改完整副本后，使用上条命令返回的完整 commit 值
@@ -226,18 +245,24 @@ H="$RUN_HISTORY/v0/author/history-1"
 
 用 `status` 查看记录数和封存状态。派发期间独占历史，结束后再操作。分支命令仅供宿主使用，不会自动改变正式版。工作副本缺少旧文件时，`save` 默认停止，仅在明确要删除时加 `--allow-delete`。分支已前移时请重新恢复。遇到合并冲突，保留两份输入单独处理。
 
-提交失败、缺少完成事件或发现并发写入时停止放行，保留原生工作区和已取得的证据。未封存历史仅供列出和恢复已写入的步骤。已封存交付的复渲和盲审只核对 Strata 的索引与步骤摘要，无需挂载 LayerFS 存储。
+每次写入用 LayerFS 的 `workspace commit --expected` 核实分支头，避免并发修改被自动合入。提交失败、缺少完成事件或发现并发写入时停止放行，保留原生工作区和已取得的证据。未封存历史仅供列出和恢复已写入的步骤。已封存交付的复渲和盲审只核对 Strata 的索引与步骤摘要，无需挂载 LayerFS 存储。
+
+**验证存储能否恢复。** `history verify` 先核对作者封存索引，再按不同提交逐版导出并核验全部文件摘要。共享提交的步骤必须有相同清单，末次提交须与作者分支头一致。`files` 按提交累计文件数，`index_sha256` 可与原交付收据比对。增加 `--attempt` 会复算指定尝试的收据并核对官方事件与步骤的对应关系。省略时 `attempt_verified` 为假。旧收据如与现行执行端不兼容，用当时的冻结入口复核。此检查不验证后建分支、完整会话、素材依赖或独立重建。
+
+打开存储可能改写日志和临时状态。仅使用可信的历史与安装，归档检查在静止副本上进行，另为最大单版解包预留空间。跨机恢复时可给 `verify` 和 `restore` 传 `--layerfs /绝对路径/bin/layerfs`，仅替换路径，仍需匹配原 CLI 和 daemon 摘要。隔离进程以 UID 65534 运行，需要在挂载内能遍历 `bundle/` 并执行两个二进制。已封存历史按步骤恢复单个 `--path` 时，直接请 LayerFS 导出该文件，只核对该路径的内容。整版核对使用 `verify`。恢复结果须写到全新目录。
 
 ## 持久研发主控
 
-用 `./strata controller` 启动独立研发会话。主控默认可把可并行的任务分给子代理，自行核对结果，紧密相关的工作仍由主控处理。子代理共享研究上下文，其意见不能充当正式盲审。静帧作者、视觉盲审、版本比较和工程审核继续使用禁止分派的隔离会话。
+用 `./strata controller` 启动独立研发会话。主控默认不挂载 Blender、图像依赖或 GPU 锁。需要这些资源时显式传入 `--blender "$BLENDER_BIN"`。主控可把可并行的任务分给子代理，自行核对结果，紧密相关的工作仍由主控处理。子代理共享研究上下文，其意见不能充当正式盲审。静帧作者、视觉盲审、版本比较和工程审核继续使用禁止分派的隔离会话。
 
 在满足[运行条件](../README.md#版本与适配)后，指定仓外专用目录、任务文件和模型。示例中的 `$LAB` 为该目录，`$MODEL` 为已登录账号可用的模型名。
 
 ```bash
 ./strata controller "$LAB" --task plan.md --model "$MODEL" --dry-run
 ./strata controller "$LAB" --task plan.md --model "$MODEL"
-./strata controller "$LAB" --task next.md --model "$MODEL" --resume
+./strata controller "$LAB" --task next.md --model "$MODEL" --resume-thread "$THREAD"
 ```
+
+第三条命令中的 `THREAD` 取自该主控首轮私有收据的 `thread_id`。先核对历轮记录和会话。`--resume` 仍可用于只续接该目录已核验的主线程，两种选项互斥。独立作者和盲审遵循各自的[恢复条件](sessions.md)。
 
 预览只打印命令和提示。实际调用每次执行一轮，默认时限为 20 分钟，可用 `--minutes` 调整。主控能读取 `$LAB/work/` 中的材料，可在该目录留下交接。只放获准共享的材料。各轮指令、原始 `run.events.jsonl` 和用量保存在 `$LAB/turns/`。专属会话保存在 `$LAB/session/`，续接前核对主线程及历轮证据。请保留原目录，勿将会话目录或原始日志放入盲审包。

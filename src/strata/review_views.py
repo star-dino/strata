@@ -6,6 +6,7 @@ import tempfile
 from . import inspection
 from .casefiles import copy_files, manifest, read, require, save, sha, staging
 from .dispatch.package import validate_views
+from .isolation import REPO
 from .tools.image import read_still
 
 TOOLS = ("tools/blender.sh", "tools/scene.py")
@@ -51,10 +52,19 @@ def _pictures(folder, names):
     return files
 
 
-def verify(version, case):
+def _workspace(version, destination):
+    if destination is None:
+        return version.absolute()
+    root = destination.absolute()
+    require(root.resolve() == root and root.is_dir() and not root.is_relative_to(REPO)
+            and not root.is_relative_to(version.parent.resolve()), "附图副本须在源码仓和工单外的独立目录")
+    return root
+
+
+def verify(version, case, *, destination=None):
     if not case.get("review_views") and "review_camera_sha256" not in case:
         return {}
-    root = version.absolute() / "inspection-views"
+    root = _workspace(version, destination) / "inspection-views"
     _exact(root, {"views", "views.py", "receipt.json", "run.log"})
     _, record = _inputs(version, case)
     _digest(root / "receipt.json")
@@ -64,19 +74,20 @@ def verify(version, case):
     return {n: root / "views" / f"{n}.png" for n in record["views"]}
 
 
-def build(version, case, deadline, cancel):
+def build(version, case, deadline, cancel, *, destination=None):
     if not case.get("review_views") and "review_camera_sha256" not in case:
         return {}
-    root = version.absolute() / "inspection-views"
+    output = _workspace(version, destination)
+    root = output / "inspection-views"
     if root.exists() or root.is_symlink():
-        return verify(version, case)
+        return verify(version, case, destination=destination)
     downstream = {"package", "private.json", "1", "2", "probe-1.json", "probe-2.json", "interruption.json"}
     for role in ("visual", "compare"):
         job = version / role
         require(not job.is_symlink() and (not job.exists() or job.is_dir()
                 and downstream.isdisjoint(p.name for p in job.iterdir())), "已有审核记录，不能重建丢失的审核视角")
     sources, record = _inputs(version, case, live=True)
-    with tempfile.TemporaryDirectory(dir=version) as scratch:
+    with tempfile.TemporaryDirectory(dir=output) as scratch:
         work, log = Path(scratch) / "work", Path(scratch) / "run.log"
         for key, source in sources.items():
             (work / key).parent.mkdir(parents=True, exist_ok=True)
@@ -100,7 +111,7 @@ def build(version, case, deadline, cancel):
         except (Exception, KeyboardInterrupt) as exc:
             # 已执行的失败日志单独留存，不能冒充成功包或阻挡下次显式调用。
             if log.is_file() and not log.is_symlink() and log.stat().st_nlink == 1:
-                with staging(version / f"inspection-views-failed-{log.parent.name}") as failed:
+                with staging(output / f"inspection-views-failed-{log.parent.name}") as failed:
                     shutil.copyfile(log, failed / "run.log")
                     save(failed / "receipt.json", dict(record, error=str(exc) or type(exc).__name__, log=sha(log)))
             raise

@@ -1,16 +1,19 @@
 """一次派发的时限、重入和现场核查。"""
 import fcntl
+import re
 import time
 from contextlib import nullcontext
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 from . import base
 from . import capabilities
+from . import codex
 from . import dispatch
 from . import isolation
 from . import layerfs
-from .casefiles import manifest, read, require, save, sha
+from .dispatch import utc
+from .files import manifest, read, require, save, sha
 
 ROLES = ("author", "visual", "engineering", "compare")
 
@@ -24,8 +27,16 @@ def new_job(folder, role, case):
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / "clock.json"
     if not path.exists():
-        save(path, {"role": role, "started": time.time(), "limit": limit(role, case),
-                    "base_sha256": base.identity(), "retain_session": True})
+        record = {"role": role, "started": time.time(), "limit": limit(role, case),
+                  "base_sha256": base.identity(), "retain_session": True}
+        if role == "author" and folder.parent.name == "v0":
+            from .trials import LINK
+            link = folder.parent.parent / LINK
+            if link.exists() or link.is_symlink():
+                record["experiment_sha256"] = read(link)["sha256"]
+        if role == "compare" and (folder.parent / "plan.json").is_file():
+            record["experiment_sha256"] = sha(folder.parent / "plan.json")
+        save(path, record)
     return deadline_for(folder, role, case)
 
 
@@ -37,15 +48,10 @@ def deadline_for(folder, role, case):
     return record["started"] + record["limit"]
 
 
-def utc(deadline):
-    return datetime.fromtimestamp(deadline, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-
-
-def options(role, case):
-    schema = [] if role == "author" else ["--output-schema", "/opt/report.json"]
+def options(role, case, thread=None):
+    schema = None if role == "author" else "/opt/report.json"
     config = case["runtime"]
-    effort = config["effort"]
-    return [*isolation.CODEX, "-m", config["model"], "-c", f'model_reasoning_effort="{effort}"', *schema, "-"]
+    return codex.job_options(config["model"], config["effort"], schema=schema, thread=thread)
 
 
 def interrupted_review(folder, case, *, record=False):
@@ -65,8 +71,10 @@ def check_unsubmitted(version, case, *, first_only=False):
     expected = {"clock.json", "1", "probe-1.json"}
     if not first_only and (folder / "2").exists():
         expected.update(("2", "probe-2.json"))
-        if (folder / "interruption.json").exists():
-            expected.add("interruption.json")
+    if (folder / "interruption.json").exists():
+        expected.add("interruption.json")
+        if first_only and (folder / "session-2").is_dir():
+            expected.add("session-2")
     for number in ("1", "2"):
         if number in expected and (folder / f"session-{number}").is_dir():
             expected.add(f"session-{number}")
@@ -80,7 +88,7 @@ def check_unsubmitted(version, case, *, first_only=False):
     require({p.name for p in folder.iterdir()} == expected, "派发记录缺失或多余")
 
 
-def recover_author(folder, case, work, prompt, expected):
+def recover_author(folder, case, work, prompt, expected, thread=None):
     """只承接可核验的原工作区。保留作者的草稿，不引入审核材料。"""
     require(folder.name == "author" and not (folder / "probe-2.json").exists(), "无作者恢复机会")
     require((folder / "1/prompt.txt").read_text() == prompt, "中断前作者任务不符")
@@ -89,21 +97,65 @@ def recover_author(folder, case, work, prompt, expected):
     files = manifest(work)
     marker = "STRATA_ISOLATED " + isolation.digest_files(files)
     capabilities.verify_retry(case, {"marker": marker, "retry_files": files})
-    return _interrupted(folder, case, record=True, retry_marker=marker)
+    if thread is not None:
+        clock = read(folder / "clock.json")
+        require(clock["base_sha256"] == base.identity() and not clock.get("experiment_sha256"),
+                "同线程续接需要原基座，不能改变已登记对照的会话安排")
+        if "layerfs" in case["runtime"]:
+            history = folder / "history-1"
+            receipt = dispatch.verify(folder / "1")
+            current = {k: files[k] for k in layerfs.scan(work)}
+            require(current == layerfs.confirmed_files(history, folder / "1", receipt, case["runtime"]["layerfs"]),
+                    "中断现场与最后一次已确认的历史不符")
+    if (folder / "interruption.json").exists():
+        # 前次可能在登记后、实派发前失败。不得变更恢复方式或改写已留证据。
+        receipt = check_attempt(folder, folder / "1", "author", case)
+        require(receipt.get("resume_thread") == thread, "请沿用已确认的恢复方式和线程")
+        _check_resume_marker(folder, {"marker": marker})
+        return receipt
+    return _interrupted(folder, case, record=True, retry_marker=marker, thread=thread)
 
 
-def _interrupted(folder, case, *, record=False, retry_marker=None):
+def _recover_blind_session(folder, argv, thread):
+    """外层被强杀时只从本次匿名暂存复制一个文件。原件留在原处。"""
+    source = Path(next(a.split("=", 1)[1] for a in argv if a.startswith("STRATA_SESSION=")))
+    info = source.stat()
+    require(info.st_uid == 0 and [info.st_dev, info.st_ino] == read(folder / "probe-1.json").get("stage"),
+            "盲审会话暂存身份不符")
+    isolation.session_file(source, thread)
+    from .files import staging
+    home = folder / "session-1"
+    require(home.resolve() == home and home.is_dir() and not home.stat().st_mode & 0o077, "会话目录不独立")
+    with staging(home / "sessions") as target:
+        isolation.copy_session(source, target, thread, isolation.fingerprint(source))
+
+
+def _history_anchor(folder, case):
+    """只固定已落盘步骤。中断本身不证明有完整的封存历史。"""
+    history = folder / "history-1"
+    require(history.resolve() == history and read(history / "release.json") == case["runtime"]["layerfs"],
+            "中断时的历史配置不符")
+    index = history / "index.json"
+    return {"steps": isolation.fingerprint(history / "steps"), "index": sha(index) if index.exists() else None}
+
+
+def _interrupted(folder, case, *, record=False, retry_marker=None, thread=None):
     """只在明确确认外部中断后记录旁证。保留断流现场，不补造进程退出码。"""
     attempt = folder / "1"
     status = read(attempt / "status.json")
-    require(folder.name in ROLES and status["state"] == "running"
-            and not any(status.get(k) for k in ("timed_out", "interrupted", "launch_error"))
-            and status["ok"] is False and status["exit_code"] is None
-            and status.get("start_ticks") and dispatch.active(attempt) is False,
+    terminal = status["state"] == "interrupted"
+    names = {"status.json", "request.json", "prompt.txt", "stderr.log", "run.events.jsonl"}
+    if terminal:
+        status = dispatch.verify(attempt)
+        names.update(("process.json", "answer.txt"))
+    require(folder.name in ROLES and status["ok"] is False and not status.get("launch_error")
+            and status.get("start_ticks") and dispatch.active(attempt) is False
+            and (terminal and type(status["exit_code"]) is int and status["gpu_lock_released"] is True
+                 or status["state"] == "running" and status["exit_code"] is None
+                 and not status.get("timed_out") and not status.get("interrupted")),
             "不能确认首轮进程已退出")
     files = manifest(attempt)
-    require(set(files) == {"status.json", "request.json", "prompt.txt", "stderr.log", "run.events.jsonl"},
-            "首轮存在终态文件或缺少原始证据")
+    require(set(files) == names, "首轮存在意外文件或缺少原始证据")
     request = read(attempt / "request.json")
     require(files["prompt.txt"] == request["prompt_sha256"], "原工单已变动")
     stream = attempt / "run.events.jsonl"
@@ -118,50 +170,82 @@ def _interrupted(folder, case, *, record=False, retry_marker=None):
     path = folder / "interruption.json"
     if record:
         require(not (folder / "2").exists() and time.time() < deadline, "无恢复窗口")
-        _verify_request(folder, attempt, folder.name, case, request["started_at"])
+        retained = _verify_request(folder, attempt, folder.name, case, request["started_at"])
+        if thread is not None:
+            require(folder.name == "author" and retained and terminal and thread == info["thread_id"]
+                    and status.get("session_sha256"), "仅可续接有完整中断收据的原作者线程")
         with isolation.lock_path(case["runtime"]).open("rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            save(path, {"state": "interrupted", "child_exit_code": None, "checked_at": time.time(),
+            anchors = {}
+            if folder.name == "author" and "layerfs" in case["runtime"]:
+                anchors["history"] = _history_anchor(folder, case)
+            if retained:
+                sessions = folder / "session-1/sessions"
+                if folder.name in ("visual", "compare") and not sessions.exists():
+                    _recover_blind_session(folder, request["argv"], info["thread_id"])
+                digest = status.get("session_sha256") or isolation.fingerprint(sessions)
+                isolation.session_file(sessions, info["thread_id"], digest=digest)
+                anchors["session_sha256"] = digest
+            save(path, {**anchors, "state": "interrupted", "child_exit_code": status["exit_code"],
+                        "checked_at": time.time(), **({"resume_thread": thread} if thread else {}),
                         "gpu_lock_released": True, "thread_id": info["thread_id"], "files": files,
                         **({"retry_marker": retry_marker} if retry_marker else {})})
     evidence = read(path)
     if folder.name == "author":
         require(bool(evidence.get("retry_marker")), "缺少作者恢复工作区记录")
-    require(evidence["state"] == "interrupted" and evidence["child_exit_code"] is None
+    if "history" in evidence:
+        require(evidence["history"] == _history_anchor(folder, case), "中断历史摘要不符")
+    resume = evidence.get("resume_thread")
+    if resume is not None:
+        require(terminal and folder.name == "author" and resume == info["thread_id"]
+                and status.get("session_sha256") == evidence["session_sha256"]
+                and ("layerfs" not in case["runtime"] or "history" in evidence), "中断线程不符")
+    require(evidence["state"] == "interrupted" and evidence["child_exit_code"] == status["exit_code"]
             and start <= evidence["checked_at"] < deadline and evidence["checked_at"] <= time.time()
             and evidence["files"] == files and evidence["gpu_lock_released"] is True
             and evidence["thread_id"] == info["thread_id"], "首轮中断证据不一致")
+    if terminal:
+        return {**status, "checked_at": evidence["checked_at"], "resume_thread": resume, "transient": True}
     return {"ok": False, "state": "interrupted", "errors": ["外层中断，子进程退出码未知"],
             "thread_id": info["thread_id"], "transient": True, "started_at": request["started_at"],
-            "checked_at": evidence["checked_at"]}
+            "session_sha256": evidence.get("session_sha256"), "checked_at": evidence["checked_at"]}
 
 
-def check_attempt(folder, attempt, role, case):
+def check_attempt(folder, attempt, role, case, *, archive=None):
     if attempt.name == "1" and (folder / "interruption.json").exists():
         receipt = _interrupted(folder, case)
     else:
         receipt = dispatch.verify(attempt)
-    retained = _verify_request(folder, attempt, role, case, receipt["started_at"])
+    retained = _verify_request(folder, attempt, role, case, receipt["started_at"], archive=archive)
     if retained and receipt["thread_id"]:
-        isolation.session_file(folder / f"session-{attempt.name}/sessions", receipt["thread_id"])
+        isolation.session_file(folder / f"session-{attempt.name}/sessions", receipt["thread_id"],
+                               digest=receipt.get("session_sha256"))
     if role == "author" and "layerfs" in case["runtime"] and receipt["state"] != "interrupted":
         history = folder / f"history-{attempt.name}"
         receipt["history"] = layerfs.verify(history, attempt, receipt, case["runtime"]["layerfs"])
     return receipt
 
 
-def _verify_request(folder, attempt, role, case, started_at):
+def _verify_request(folder, attempt, role, case, started_at, *, archive=None):
     request = read(attempt / "request.json")
     argv = request["argv"]
-    flags = options(role, case)
+    resume = None
+    if attempt.name == "2" and (folder / "interruption.json").exists():
+        resume = read(folder / "interruption.json").get("resume_thread")
+        if resume:
+            require(role == "author" and read(folder / "probe-2.json").get("harness_sha256")
+                    == read(folder / "probe-1.json")["harness_sha256"], "续接执行端不符")
+    flags = options(role, case, resume)
     clock = read(folder / "clock.json")
     require(clock["role"] == role == folder.name, "派发角色不符")
+    require("retain_session" not in clock or type(clock["retain_session"]) is bool, "会话留存标记无效")
     mounts = [a for a in argv if a.startswith("STRATA_SESSION=")]
     if not clock.get("retain_session") and not mounts:
         # 只兼容旧的临时会话收据。新派发始终使用独立持久目录。
         flags.insert(flags.index("--skip-git-repo-check"), "--ephemeral")
     else:
-        require(len(mounts) == 1 and "STRATA_RESUME=1" not in argv, "缺少本次独立会话挂载")
+        require(len(mounts) == 1 and [a for a in argv if a.startswith("STRATA_RESUME=")] ==
+                (["STRATA_RESUME=1"] if resume else []), "缺少本次独立会话挂载或续接设置不符")
         mount = Path(mounts[0].partition("=")[2])
         expected_session = folder / f"session-{attempt.name}/sessions"
         if role in ("visual", "compare"):
@@ -169,7 +253,15 @@ def _verify_request(folder, attempt, role, case, started_at):
         else:
             require(mount == expected_session, "会话挂载路径不符")
     work = folder.parent.parent / "work" / folder.parent.name if role == "author" else folder / "package"
-    prefix = [*isolation.NAMESPACE, "bash", str(isolation.ROOT / "sandbox.sh"), str(work), role]
+    root = isolation.ROOT
+    if archive is not None:
+        # 仅供历史回查。冻结副本的完整摘要须与派发时钟一致，绝不执行副本中的代码。
+        require(archive == archive.resolve() and archive.is_dir(), "冻结副本路径无效")
+        names = base.archive_runtime(archive)
+        require(isolation.digest_files(base.checksums(archive, names)) == clock["base_sha256"],
+                "历史基座与派发记录不符")
+        root = archive / "src/strata"
+    prefix = [*isolation.NAMESPACE, "bash", str(root / "sandbox.sh"), str(work), role]
     # 角色后固定为 Blender、CLI、Python、包、uv 和登录文件六个挂载参数。
     end = len(argv) - len(flags) - 6
     require(request["model"] == case["runtime"]["model"] and request["effort"] == case["runtime"]["effort"]
@@ -198,24 +290,47 @@ def _verify_request(folder, attempt, role, case, started_at):
     return bool(mounts)
 
 
-def checked_attempts(folder, role, case):
+def checked_attempts(folder, role, case, *, archive=None):
     """核对每次派发和重试关系。仅供本地复核，生产流程用 result 要求成功。"""
     first = folder / "1"
-    receipt = check_attempt(folder, first, role, case)
+    receipt = check_attempt(folder, first, role, case, archive=archive)
     attempt = first
     if (folder / "2").exists():
         require(receipt["transient"], "缺少临时故障依据")
         prior = receipt
         attempt = folder / "2"
-        receipt = check_attempt(folder, attempt, role, case)
-        require(not prior["thread_id"] or prior["thread_id"] != receipt["thread_id"], "重试复用了首轮会话")
+        receipt = check_attempt(folder, attempt, role, case, archive=archive)
+        if prior.get("resume_thread"):
+            if (receipt["state"] == "failed" and not receipt["thread_id"]
+                    and (attempt / "run.events.jsonl").stat().st_size == 0):
+                # CLI 可能在解析恢复参数时退出。只登记失败，不给空事件流补造线程。
+                require(receipt.get("session_sha256") == prior["session_sha256"], "启动失败但会话已有变动")
+                isolation.session_file(folder / "session-2/sessions", prior["thread_id"],
+                                       digest=prior["session_sha256"])
+            else:
+                require(receipt["thread_id"] == prior["thread_id"], "续接返回了其他线程")
+        else:
+            require(not prior["thread_id"] or prior["thread_id"] != receipt["thread_id"], "重试复用了首轮会话")
         require(sha(first / "prompt.txt") == sha(attempt / "prompt.txt"), "重试工单已变动")
         if prior["state"] == "interrupted":
+            # 旧工单没有会话摘要。新收据不能通过删除首试摘要退回旧核验规则。
+            if "session_sha256" in receipt and read(folder / "clock.json").get("retain_session"):
+                require(prior.get("session_sha256"), "中断会话摘要缺失")
             require(prior["checked_at"] <= datetime.fromisoformat(receipt["started_at"]).timestamp(),
                     "恢复先于中断确认")
             if role == "author":
                 _check_resume_marker(folder, read(folder / "probe-2.json"))
     return receipt, attempt
+
+
+def thread_ids(folder):
+    """仅在 checked_attempts 通过后调用。已核验的同一线程续接只计一次。"""
+    path = folder / "interruption.json"
+    first = read(path if path.exists() else folder / "1/status.json")
+    threads = [first.get("thread_id")]
+    if (folder / "2").exists() and not first.get("resume_thread"):
+        threads.append(read(folder / "2/status.json").get("thread_id"))
+    return [value for value in threads if value]
 
 
 def result(folder, role, case):
@@ -229,7 +344,39 @@ def _check_resume_marker(folder, probe):
             "恢复工作区与中断确认时不符")
 
 
-def launch(folder, role, work, case, prompt, deadline, cancel=None, *, expected):
+def quota_blocked(jobs):
+    """只采信已封存的服务失败事件，无法据此推断余额和恢复时间。"""
+    for job in jobs:
+        for number in ("1", "2"):
+            receipt = job / number / "status.json"
+            if receipt.exists() and read(receipt)["state"] == "failed":
+                status = dispatch.verify(job / number)
+                if any(re.search(r"\b429\b|quota|(?:usage|rate)[ _-]limit", s, re.I)
+                       for s in status["service_errors"]):
+                    return True
+    return False
+
+
+def _guard_trial(folder, role, case, prompt, deadline, probe):
+    from . import briefs, trials
+
+    parent = folder.parent
+    if role == "compare":
+        # 跨工单比较的目录由主持端指定，普通返修比较没有实验计划。
+        planned = read(folder / "clock.json").get("experiment_sha256")
+        if planned or (parent / "plan.json").exists():
+            require(not planned or planned == sha(parent / "plan.json"), "比较预案已变动")
+            _, _, cases = trials.load(parent, live=True, probe=probe)
+            require(cases["baseline"] == case, "比较工单与预案不符")
+    elif parent.name == "v0":
+        task = read(parent / "task.json")
+        planned = trials.guard(parent.parent, case, task, probe=probe)
+        require(planned == read(parent / "author/clock.json").get("experiment_sha256")
+                and (role != "author" or prompt == briefs.author_prompt(case, task, utc(deadline))),
+                "派发前预案或任务已变动")
+
+
+def launch(folder, role, work, case, prompt, deadline, cancel=None, *, expected, resume_thread=None, peers=()):
     """相同目录只复核，不重新消费。临时故障最多在同一截止时间前再试一次。"""
     blender = Path(case["blender"])
     digest = isolation.digest_files(expected)
@@ -253,14 +400,33 @@ def launch(folder, role, work, case, prompt, deadline, cancel=None, *, expected)
                 capabilities.verify_retry(case, probe)
                 if (folder / "interruption.json").exists():
                     _check_resume_marker(folder, probe)
+                    require(receipt.get("resume_thread") == resume_thread, "须明确选择原中断线程")
+                    if resume_thread:
+                        require(probe.get("harness_sha256") and probe["harness_sha256"] ==
+                                read(folder / "probe-1.json")["harness_sha256"], "续接执行端不符")
                 else:
                     require({k: v for k, v in probe["retry_files"].items()
                              if not k.startswith("studies/")} == expected,
                             "临时故障后作者交接或工作文件已变动，停止自动重试")
+            _guard_trial(folder, role, case, prompt, deadline, probe)
             config = case["runtime"].get("layerfs") if role == "author" else None
+            # 同一条错误可同时含断流与限流提示。保留旧收据的暂态判定，重试前也检查本角色。
+            require(not quota_blocked((folder, *peers)), "已遇到限流或额度不足，暂停派发")
             history = folder / f"history-{number}"
-            with isolation.session_directory(folder / f"session-{number}", role) as session:
-                argv = isolation.command(work, role, blender, options(role, case), case["runtime"],
+            home = folder / f"session-{number}"
+            reuse = resume_thread and home.is_dir() and number == "2"
+            with nullcontext(home / "sessions") if reuse else isolation.session_directory(home, role) as session:
+                if role in ("visual", "compare"):
+                    probe["stage"] = [session.stat().st_dev, session.stat().st_ino]
+                if resume_thread:
+                    require(role == "author" and number == "2" and receipt.get("resume_thread") == resume_thread,
+                            "续接缺少首轮中断证据")
+                    if reuse:
+                        isolation.session_file(session, resume_thread, digest=receipt["session_sha256"])
+                    else:
+                        isolation.copy_session(folder / "session-1/sessions", session, resume_thread,
+                                               receipt["session_sha256"])
+                argv = isolation.command(work, role, blender, options(role, case, resume_thread), case["runtime"],
                                          session=session, expected_marker=probe["marker"],
                                          **({"gate": history / "gate"} if config else {}))
                 with layerfs.capture(history, config, work) if config else nullcontext() as recorder:
@@ -269,7 +435,8 @@ def launch(folder, role, work, case, prompt, deadline, cancel=None, *, expected)
                     save(record, probe)
                     print(f"{role} 第 {number} 次，截止 {utc(deadline)}，证据 {attempt}", flush=True)
                     receipt = dispatch.run(argv, cwd=Path("/"), prompt=prompt, evidence=attempt,
-                                           timeout=remaining, cancel=cancel, model=case["runtime"]["model"],
+                                           timeout=remaining, cancel=cancel, session=session,
+                                           model=case["runtime"]["model"],
                                            effort=case["runtime"]["effort"],
                                            lock_path=isolation.lock_path(case["runtime"]),
                                            observer=recorder.feed if recorder else None)

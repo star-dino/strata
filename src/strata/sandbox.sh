@@ -35,9 +35,21 @@ done
 ln -s /proc/mounts "$root/etc/mtab"
 printf 'root:x:0:0:root:/root:/bin/bash\n' > "$root/etc/passwd"
 printf 'root:x:0:\n' > "$root/etc/group"
-readonly_mount "$runtime" /opt/cli
+env_extra=()
+if [[ $role == script ]]; then
+    [[ $runtime == - && $blender == - && $packages == - && $login == - ]] || exit 125
+    [[ -z ${STRATA_SESSION:-} && -z ${STRATA_GATE:-} ]] || exit 125
+else
+    readonly_mount "$runtime" /opt/cli
+    if [[ $role == controller && $blender == - ]]; then
+        [[ $packages == - && $STRATA_HOST_LOCK == - ]] || exit 125
+    else
+        [[ $packages != - ]] || exit 125
+        readonly_mount "$packages" /opt/packages
+        env_extra+=(PYTHONPATH=/opt/packages)
+    fi
+fi
 readonly_mount "$python" /opt/python
-readonly_mount "$packages" /opt/packages
 readonly_mount "$uv" /bin-local/uv
 # A controller owns its own CLI state. Never mount the host's Codex home.
 if [[ $role == controller ]]; then
@@ -56,7 +68,6 @@ elif [[ -n ${STRATA_SESSION:-} ]]; then
 fi
 # Only the login is shared with the host.
 if [[ $login != - ]]; then readonly_mount "$login" /root/.codex/auth.json; fi
-env_extra=()
 if [[ -n ${STRATA_GATE:-} ]]; then
     [[ $role == author && -d $STRATA_GATE && ! -L $STRATA_GATE ]] || exit 125
     mkdir -p "$root"/{run/strata-gate,etc/codex}
@@ -64,8 +75,11 @@ if [[ -n ${STRATA_GATE:-} ]]; then
     readonly_mount "$(dirname "$0")/layerfs-hooks.json" /etc/codex/hooks.json
     readonly_mount "$(dirname "$0")/layerfs_gate.py" /opt/layerfs_gate.py
 fi
-if [[ $role != author && $role != controller ]]; then cp "$schema" "$root/opt/report.json"; fi
+if [[ $role != author && $role != controller && $role != script ]]; then cp "$schema" "$root/opt/report.json"; fi
 case "$role" in
+    script)
+        mount --bind "$workspace" "$root/work"
+        ;;
     visual|compare)
         # Do not expose host paths or timestamps, even in /proc/self/mountinfo.
         cp -R "$workspace/." "$root/work/"
@@ -80,16 +94,20 @@ case "$role" in
         for dir in tools assets ref .agents; do
             [[ ! -d $workspace/$dir ]] || readonly_mount "$workspace/$dir" "/work/$dir"
         done
-        readonly_mount "$blender" /opt/strata-blender
-        touch "$root/tmp/base_gpu.lock"
-        mount --bind "${STRATA_HOST_LOCK:?}" "$root/tmp/base_gpu.lock"
-        if [[ -c /dev/dxg ]]; then
-            touch "$root/dev/dxg"; mount --bind /dev/dxg "$root/dev/dxg"
-            for dir in lib drivers; do
-                readonly_mount "/usr/lib/wsl/$dir" "/usr/lib/wsl/$dir"
-            done
+        if [[ $blender == - ]]; then
+            [[ $role == controller ]] || exit 125
+        else
+            readonly_mount "$blender" /opt/strata-blender
+            touch "$root/tmp/base_gpu.lock"
+            mount --bind "${STRATA_HOST_LOCK:?}" "$root/tmp/base_gpu.lock"
+            if [[ -c /dev/dxg ]]; then
+                touch "$root/dev/dxg"; mount --bind /dev/dxg "$root/dev/dxg"
+                for dir in lib drivers; do
+                    readonly_mount "/usr/lib/wsl/$dir" "/usr/lib/wsl/$dir"
+                done
+            fi
+            env_extra+=(BLENDER_BIN=/opt/strata-blender/blender LD_LIBRARY_PATH=/usr/lib/wsl/lib)
         fi
-        env_extra+=(BLENDER_BIN=/opt/strata-blender/blender LD_LIBRARY_PATH=/usr/lib/wsl/lib)
         ;;
     *) exit 125;;
 esac
@@ -99,7 +117,7 @@ cd /
 exec chroot "$root" /usr/bin/setpriv --bounding-set=-all --no-new-privs /usr/bin/env -i \
     PATH=/bin-local:/opt/cli/bin:/opt/cli/codex-path:/opt/python/bin:/usr/bin:/usr/sbin \
     HOME=/root SHELL=/bin/bash USER=root LANG=C.UTF-8 TERM=dumb \
-    UV_OFFLINE=1 UV_NO_PROJECT=1 UV_PYTHON=/opt/python/bin/python3 PYTHONPATH=/opt/packages \
+    UV_OFFLINE=1 UV_NO_PROJECT=1 UV_PYTHON=/opt/python/bin/python3 \
     PYTHONDONTWRITEBYTECODE=1 "${env_extra[@]}" /bin/bash --noprofile --norc -c '
         set -euo pipefail
         cd /work
@@ -115,7 +133,7 @@ exec chroot "$root" /usr/bin/setpriv --bounding-set=-all --no-new-privs /usr/bin
             done
         fi
         grep -Eq "^CapEff:[[:space:]]+0+$" /proc/self/status
-        if [[ -z ${BLENDER_BIN:-} ]]; then
+        if [[ $role == visual || $role == compare ]]; then
             [[ ! -w . && ! -e /work/AGENTS.md && ! -e /opt/strata-blender ]]
             grep -Eq "^[0-9]+ [0-9]+ [0-9:]+ /work /work .* - tmpfs " /proc/self/mountinfo || exit 125
         fi

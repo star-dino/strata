@@ -65,12 +65,18 @@ class Trial(unittest.TestCase):
         blender = self.root / "工具" / "blender"
         blender.parent.mkdir()
         blender.touch(mode=0o755)
+        # 带能力包或机位的工单会检查整个 CLI 挂载目录，保留真实的路径检查。
+        self.cli = self.root / "模拟执行端"
+        for name in ("bin/codex", "codex-path/rg"):
+            tool = self.cli / name
+            tool.parent.mkdir(parents=True)
+            tool.touch(mode=0o755)
         self.run_dir = self.root / "证据"
         self.opts = (project, self.run_dir, brief, refs, mesh, "30x20", blender)
         self.stdout = redirect_stdout(StringIO())
         self.enterContext(self.stdout)
         self.opts += (dict(model="test-model", effort="medium", max_channel_delta=1, author_seconds=3600, review_seconds=1200,
-                           gpu_lock=str(self.root / "gpu.lock"), codex="codex"),)
+                           gpu_lock=str(self.root / "gpu.lock"), codex=str(self.cli / "bin/codex")),)
         cf.prepare(*self.opts)
         self.case = cf.load_case(self.run_dir)
         self.v0 = self.run_dir / "v0"
@@ -85,8 +91,10 @@ class Trial(unittest.TestCase):
         self.enterContext(patch.object(isolation, "LOCK", lock))
         self.enterContext(patch.object(inspection, "local", self.native))
 
-    def probe(self, work, *unused):
-        return {"marker": "STRATA_ISOLATED " + isolation.fingerprint(work)}
+    def probe(self, work, role=None, blender=None, config=None):
+        cli = isolation.runtime((config or self.opts[-1])["codex"])
+        return {"marker": "STRATA_ISOLATED " + isolation.fingerprint(work),
+                "harness_sha256": cf.sha(cli / "bin/codex")}
 
     def native(self, work, blender, args, log, *unused):
         self.assertFalse((work / "ref").exists())
@@ -110,9 +118,16 @@ class Trial(unittest.TestCase):
         marker = self.probe(work)["marker"]
         self.assertEqual(marker, expected_marker)
         self.launched.append((role, version))
-        key = str(uuid4())
-        self.assertEqual(list(session.iterdir()), [])
-        (session / f"rollout-test-{key}.jsonl").write_text("{}\n")
+        resumed = args[-3] == "resume"
+        if resumed:
+            key = args[-2]
+            with isolation.session_file(session, key).open("a") as stream:
+                stream.write('{}\n')
+        else:
+            key = str(uuid4())
+            self.assertEqual(list(session.iterdir()), [])
+            entry = {"type": "session_meta", "payload": {"id": key}}
+            (session / f"rollout-test-{key}.jsonl").write_text(json.dumps(entry) + "\n")
         events = [{"type": "thread.started", "thread_id": key}, {"type": "turn.started"}]
         if self.mode == "transient":
             events.append({"type": "turn.failed", "error": {"message": "HTTP 503 Service unavailable"}})
@@ -165,7 +180,7 @@ class Trial(unittest.TestCase):
                         "phase": "final_answer"}}, {"type": "turn.completed"}]
         body = "\n".join(map(json.dumps, events))
         return [sys.executable, "-c", f"import sys; print({marker!r}, file=sys.stderr);print({body!r});sys.exit({int(self.mode == 'transient')})",
-                f"STRATA_SESSION={session}", *isolation.NAMESPACE, "bash", str(cf.ROOT / "sandbox.sh"), str(work), role,
+                f"STRATA_SESSION={session}", *(["STRATA_RESUME=1"] if resumed else []), *isolation.NAMESPACE, "bash", str(cf.ROOT / "sandbox.sh"), str(work), role,
                 str(blender), "runtime", "python", "packages", "uv", "mock", *args]
 
     def test_capability_reference_overlap_and_retry(self):
@@ -653,6 +668,15 @@ class Trial(unittest.TestCase):
         (run / "case.sha256").write_text(cf.sha(run / "case.json"))
         with self.assertRaisesRegex(ValueError, "像素"):
             cf.load_case(run)
+
+    def test_review_camera_cannot_share_cli_mount(self):
+        camera = self.cli / "views.py"
+        camera.write_text("print('front')")
+        run = self.root / "未发布"
+        with self.assertRaisesRegex(ValueError, "工具挂载目录"):
+            cf.prepare(self.opts[0], run, *self.opts[2:],
+                       review_camera=(camera, cf.sha(camera)), review_views=["front"])
+        self.assertFalse(run.exists())
 
     def test_blender_directory_must_be_independent(self):
         wrapped = self.root / "blender"
@@ -1216,6 +1240,10 @@ class Trial(unittest.TestCase):
             sessions = folder / "session-1/sessions"
             saved = isolation.session_file(sessions, thread)
             self.assertNotIn("--ephemeral", cf.read(folder / "1/request.json")["argv"])
+            original = saved.read_bytes()
+            saved.write_bytes(original + b"{}\n")
+            with self.assertRaisesRegex(ValueError, "会话摘要"):
+                reviews.verify_decision(self.v0, self.case)
             saved.unlink()
             with self.assertRaisesRegex(ValueError, "会话"):
                 reviews.verify_decision(self.v0, self.case)
@@ -1223,7 +1251,7 @@ class Trial(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "链接"):
                 reviews.verify_decision(self.v0, self.case)
             saved.unlink()
-            saved.write_text("{}\n")
+            saved.write_bytes(original)
         for path in (self.v0 / "snapshot", self.v0 / "visual/package", self.v0 / "engineering/package",
                      self.run_dir / "work/v0"):
             self.assertFalse(list(path.rglob("*.jsonl")))
@@ -1356,6 +1384,30 @@ class Trial(unittest.TestCase):
             self.draft()
         self.assertFalse((self.v0 / "author/2").exists())
 
+    def test_quota_overrides_transient_service_error_before_retry(self):
+        self.mode = "transient"
+        for i, message in enumerate(("stream disconnected before completion: usage_limit_reached",
+                                     "rate-limit exceeded, server overloaded")):
+            run = self.root / f"quota-{i}"
+            cf.prepare(self.opts[0], run, *self.opts[2:])
+            case = cf.load_case(run)
+
+            def mixed_error(*args, **kwargs):
+                argv = self.command(*args, **kwargs)
+                argv[2] = argv[2].replace("HTTP 503 Service unavailable", message)
+                return argv
+
+            with self.subTest(message=message), patch.object(isolation, "command", mixed_error):
+                for _ in range(2):
+                    with self.assertRaisesRegex(ValueError, "限流"):
+                        pipeline.author(run, case, "v0")
+                job = run / "v0/author"
+                # 保留旧收据的暂态判定，派发策略优先采信已核验的额度错误。
+                self.assertTrue(dispatch.verify(job / "1")["transient"])
+                self.assertTrue(jobs.quota_blocked([job]))
+                self.assertFalse((job / "probe-2.json").exists())
+                self.assertFalse((job / "2").exists())
+
     def test_single_transient_retry_and_stop(self):
         self.mode = "transient"
         for _ in range(2):
@@ -1389,6 +1441,96 @@ class Trial(unittest.TestCase):
             "state": "running", "ok": False, "exit_code": None, "pid": 99999999, "start_ticks": 1
         }))
         return job
+
+    def stop_dispatch(self):
+        from strata.dispatch import runner
+        execute = runner._execute
+        def stop(*args):
+            result = execute(*args)
+            stream = args[1] / "run.events.jsonl"
+            stream.write_bytes(b"".join(stream.read_bytes().splitlines(keepends=True)[:2]))
+            result.update(exit_code=-9, interrupted=True, gpu_lock_released=True)
+            result.pop("stdout_arrivals")
+            return result
+
+        return patch.object(runner, "_execute", stop)
+
+    def test_explicit_resume_requires_exact_thread_and_fresh_copy(self):
+        from strata import usage
+        original_probe = self.probe
+        def probe(*args):
+            return {**original_probe(*args), "harness_sha256": "a" * 64}
+        self.enterContext(patch.object(isolation, "probe", probe))
+        with self.stop_dispatch(), self.assertRaisesRegex(ValueError, "未完成"):
+            self.draft()
+        job = self.v0 / "author"
+        thread = dispatch.verify(job / "1")["thread_id"]
+        original = cf.manifest(job / "1")
+        sessions = job / "session-1/sessions"
+        saved = isolation.session_file(sessions, thread)
+        content = saved.read_bytes()
+        def resume(selected=thread):
+            pipeline.author(self.run_dir, self.case, "v0", resume_thread=selected)
+        with self.assertRaisesRegex(ValueError, "原作者线程"):
+            resume(str(uuid4()))
+        saved.write_bytes(content + b"{}\n")
+        with self.assertRaisesRegex(ValueError, "会话摘要"):
+            resume()
+        saved.write_bytes(content)
+        self.assertFalse((job / "interruption.json").exists())
+        with patch.object(isolation, "command", side_effect=ValueError("预派发失败")), self.assertRaises(ValueError):
+            resume()
+        self.assertTrue((job / "interruption.json").is_file())
+        self.assertFalse((job / "2").exists())
+        with self.assertRaisesRegex(ValueError, "恢复方式"):
+            pipeline.author(self.run_dir, self.case, "v0", recover=True)
+        with self.assertRaisesRegex(ValueError, "明确选择"):
+            self.draft()
+        resume()
+        second = isolation.session_file(job / "session-2/sessions", thread)
+        self.assertFalse(second.samefile(saved))
+        self.assertEqual(saved.read_bytes(), content)
+        self.assertEqual(second.read_bytes(), content + b"{}\n")
+        self.assertEqual(original, cf.manifest(job / "1"))
+        flags = cf.read(job / "2/request.json")["argv"]
+        self.assertEqual(flags[-3:], ["resume", thread, "-"])
+        self.assertNotIn("--no-subagents", flags)
+        self.assertIn("multi_agent", flags)
+        self.assertEqual(jobs.thread_ids(job), [thread])
+        counts = usage.collect(job, "author", self.case)
+        self.assertEqual(len(counts["attempts"]), 2)
+        self.assertIsNone(counts["totals"]["total_tokens"])
+        self.assertGreater(counts["totals"]["elapsed_seconds"], 0)
+        reviews.review(self.v0, self.case)
+        self.assertEqual(len(reviews.verify_decision(self.v0, self.case)["threads"]), 3)
+
+    def test_resume_cli_rejected_before_thread_start(self):
+        from strata import usage
+        original_probe = self.probe
+        def probe(*args):
+            return {**original_probe(*args), "harness_sha256": "a" * 64}
+        self.enterContext(patch.object(isolation, "probe", probe))
+        with self.stop_dispatch(), self.assertRaises(ValueError):
+            self.draft()
+        job = self.v0 / "author"
+        tid = dispatch.verify(job / "1")["thread_id"]
+        def rejected(*args, **kw):
+            session = isolation.session_file(kw["session"], tid)
+            before = session.read_bytes()
+            argv = self.command(*args, **kw)
+            session.write_bytes(before)
+            marker = kw["expected_marker"]
+            argv[2] = f"import sys; print({marker!r}, file=sys.stderr); sys.exit(2)"
+            return argv
+        with patch.object(isolation, "command", rejected), self.assertRaisesRegex(ValueError, "未完成"):
+            pipeline.author(self.run_dir, self.case, "v0", resume_thread=tid)
+        self.assertFalse((self.v0 / "snapshot.json").exists())
+        self.assertEqual((job / "2/run.events.jsonl").stat().st_size, 0)
+        self.assertFalse(dispatch.verify(job / "2")["thread_id"])
+        result = usage.collect(job, "author", self.case)
+        self.assertEqual([a["state"] for a in result["attempts"]], ["interrupted", "failed"])
+        self.assertIsNone(result["totals"]["total_tokens"])
+        self.assertFalse((job / "3").exists())
 
     def test_author_recovery_keeps_studies_with_original_deadline_and_evidence(self):
         for version in ("v0", "v1"):
@@ -1502,6 +1644,25 @@ class Trial(unittest.TestCase):
         (folder / "1/stderr.log").write_text("改写")
         with self.assertRaisesRegex(ValueError, "中断证据"):
             reviews.verify_decision(self.v0, self.case)
+
+    def test_recovered_review_cannot_drop_session_digest(self):
+        folder = self.orphan()
+        jobs.interrupted_review(folder, self.case, record=True)
+        reviews.review(self.v0, self.case)
+        path = folder / "interruption.json"
+        info = cf.read(path)
+        info.pop("session_sha256")
+        for changed in (info, dict(info, session_sha256=None)):
+            path.write_text(json.dumps(changed))
+            with self.assertRaisesRegex(ValueError, "中断会话摘要"):
+                reviews.verify_decision(self.v0, self.case)
+
+    def test_thread_alias_is_not_an_independent_session(self):
+        key = "abcdef00-0000-0000-0000-000000000042"
+        path = self.root / f"rollout-test-{key}.jsonl"
+        path.write_text(json.dumps({"type": "session_meta", "payload": {"id": key.upper()}}) + "\n")
+        with self.assertRaisesRegex(ValueError, "线程"):
+            isolation.check_rollout(path, key.upper())
 
     def test_no_recovery_for_live_expired_or_inconsistent_reviews(self):
         folder = self.orphan()

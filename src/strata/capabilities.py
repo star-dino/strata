@@ -2,99 +2,23 @@
 import argparse
 from datetime import datetime, timezone
 import fcntl
-import hashlib
 import json
-import os
 from pathlib import Path
 import re
 
-from .casefiles import VERSIONS, copy_files, load_case, manifest, read, require, save, sha, staging
-from .isolation import REPO, ROOT
+from . import catalog
+from .catalog import _digest, _ordinary, inspect, mismatches, pack, validate
+from .files import copy_files, manifest, read, require, sha
+from .isolation import ROOT
+from .still import BINDING, STYLES, VERSIONS
 
-KINDS = {"tool": ("tools/capabilities", "README.md"),
-         "skill": (".agents/skills", "SKILL.md"),
-         "guide": ("tools/capabilities", "README.md")}
-STYLES = {"gufeng-paper": "古风动画风格（画纸风格）"}
-DOCS = {".md", ".png", ".jpg", ".jpeg"}
-CODE = {".py", ".json", ".yaml", ".yml"}
-
-
-def _ordinary(path):
-    require(path.resolve() == Path(os.path.abspath(path)) and path.is_dir(),
-            f"需要不经链接的独立目录 {path}")
-
-
-def _digest(data):
-    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":"),
-                                    ensure_ascii=False).encode()).hexdigest()
-
-
-def _file(name, kind):
-    p = Path(name)
-    require(p.parts and not p.is_absolute() and name == p.as_posix()
-            and all(not s.startswith(".") and re.fullmatch(r"[\w -][\w .-]*", s) for s in p.parts)
-            and p.suffix.lower() in (DOCS if kind == "guide" else DOCS | CODE)
-            and p.name.lower() not in {"agents.md", "auth.json", "case.json", "private.json",
-                                       "request.json", "decision.json", "status.json", "snapshot.json"}
-            and not re.search(r"credentials|secrets?", name, re.I),
-            f"能力文件越界或类型不支持 {name}")
-
-
-def validate(record):
-    require(isinstance(record, dict) and set(record) == {"name", "kind", "files", "bind", "purpose"},
-            "能力清单字段不符")
-    name, kind, files = record["name"], record["kind"], record["files"]
-    require(isinstance(name, str) and re.fullmatch("[a-z][a-z0-9-]{0,62}", name), "能力名称无效")
-    require(kind in KINDS and isinstance(record["purpose"], str) and record["purpose"].strip(),
-            "请说明能力类型和适用场景")
-    require(isinstance(files, dict) and KINDS[kind][1] in files, f"缺少入口 {KINDS[kind][1]}")
-    for key in files:
-        _file(key, kind)
-    require(isinstance(record["bind"], dict) and all(
-        re.fullmatch(r"(?:assets/base\.(?:blend|fbx|glb)|ref/[0-9]{3,}\.(?:png|jpe?g))", k)
-        for k in record["bind"]), "仅能绑定已命名的底模或参考图")
-    for value in (*files.values(), *record["bind"].values()):
-        require(isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value), "需要 SHA-256 摘要")
-
-
-def pack(source, dest, name, kind, purpose, names, bindings):
-    _ordinary(source)
-    require(not dest.resolve().is_relative_to(REPO) and not dest.resolve().is_relative_to(source.resolve()),
-            "能力包请放在仓库和来源目录外")
-    require(len(names) == len(set(names)) and len(dict(bindings)) == len(bindings), "重复文件或绑定")
-    files = {}
-    for key in sorted(names):
-        _file(key, kind)
-        p = source / key
-        require(p.resolve() == source.resolve() / key and p.is_file() and p.stat().st_nlink == 1,
-                f"不接受链接或特殊文件 {key}")
-        files[key] = sha(p)
-    record = dict(name=name, kind=kind, purpose=purpose, files=files, bind=dict(bindings))
-    validate(record)
-    with staging(dest) as temp:
-        copy_files(source, temp / "payload", files)
-        save(temp / "manifest.json", record)
-        require(inspect(temp) == record, "打包期间有变化")
-    return _digest(record)
-
-
-def inspect(folder):
-    _ordinary(folder)
-    record = read(folder / "manifest.json")
-    validate(record)
-    expected = {"manifest.json": sha(folder / "manifest.json"),
-                **{"payload/" + k: v for k, v in record["files"].items()}}
-    require(manifest(folder) == expected and all((folder / k).stat().st_nlink == 1 for k in expected),
-            f"包内有额外、缺失或变动的文件 {folder}")
-    return record
+# 挂载位置是静帧作者工作区的约定，不写入通用能力清单。
+KINDS = {kind: (".agents/skills" if kind == "skill" else "tools/capabilities", entry)
+         for kind, entry in catalog.KINDS.items()}
 
 
 def prefix(record):
     return KINDS[record["kind"]][0] + "/" + record["name"] + "/"
-
-
-def mismatches(record, inputs):
-    return [key for key, digest in record["bind"].items() if inputs.get(key) != digest]
 
 
 def selected(records, inputs):
@@ -103,6 +27,7 @@ def selected(records, inputs):
     seen = set()
     for record in records:
         validate(record)
+        require(all(BINDING.fullmatch(k) for k in record["bind"]), "静帧仅能绑定已命名的底模或参考图")
         name = record["name"]
         require(name not in seen, f"重复的能力名称 {name}")
         seen.add(name)
@@ -111,6 +36,22 @@ def selected(records, inputs):
         files.update({prefix(record) + k: v for k, v in record["files"].items()})
     require(files.keys().isdisjoint(inputs), "能力路径与工单冲突")
     return files
+
+
+def author_suffix(records, style):
+    """生成唯一允许随选包变化的任务文字。"""
+    if not records:
+        return ""
+    text = ""
+    if style:
+        guide, *records = records
+        require(style in STYLES and guide["name"] == style and guide["kind"] == "guide",
+                "风格与作者清单不符")
+        text = f"\nRead {prefix(guide)}README.md before choosing materials and linework."
+    entries = [prefix(r) + KINDS[r["kind"]][1] for r in records]
+    if entries:
+        text += "\nAuthor resources for this task: " + ", ".join(entries) + "."
+    return text + " Keep studies separate. The clean build has no author resources."
 
 
 def freeze(packs, root, inputs, templates, *, style=None):
@@ -122,21 +63,16 @@ def freeze(packs, root, inputs, templates, *, style=None):
         guide = dict(name=style, kind="guide", purpose=STYLES[style],
                      files={"README.md": sha(source / "README.md")}, bind={})
         resources.append((source, guide))
-        templates["author"] += f"\nRead {prefix(guide)}README.md before choosing materials and linework."
-    entries = []
     for folder, digest in packs:
         record = inspect(Path(folder))
         require(_digest(record) == digest, f"所选能力的摘要不符 {folder}")
         resources.append((Path(folder) / "payload", record))
-        entries.append(prefix(record) + KINDS[record["kind"]][1])
     records = [record for _, record in resources]
     expected = selected(records, inputs)
     for source, record in resources:
         copy_files(source, root / prefix(record), record["files"])
     require(manifest(root) == expected, "能力副本不符")
-    if entries:
-        templates["author"] += "\nAuthor resources for this task: " + ", ".join(entries) + "."
-    templates["author"] += " Keep studies separate. The clean build has no author resources."
+    templates["author"] += author_suffix(records, style)
     return records
 
 
@@ -313,6 +249,7 @@ def report(run, version, studies=(), *, unfinished=False, study_root=None):
 
 def _report(run, version, studies, unfinished, study_root):
     from . import jobs, reviews
+    from .casefiles import load_case
     case = load_case(run)
     folder = run / version
     job = folder / "author"
@@ -347,17 +284,7 @@ def _report(run, version, studies, unfinished, study_root):
 
 def configure(parser):
     sub = parser.add_subparsers(dest="action", required=True)
-    add = sub.add_parser("pack", help="按明确的文件名单生成独立作者包")
-    add.add_argument("source", type=Path)
-    add.add_argument("dest", type=Path)
-    add.add_argument("--name", required=True)
-    add.add_argument("--kind", choices=KINDS, required=True)
-    add.add_argument("--purpose", required=True, help="供选包人查阅，不进入作者工作区")
-    add.add_argument("--file", action="append", required=True, dest="names", help="包内相对路径，可重复")
-    add.add_argument("--bind", action="append", nargs=2, default=[], metavar=("INPUT", "SHA256"))
-    listing = sub.add_parser("list", help="检查父目录下的能力包并列出用途和摘要")
-    listing.add_argument("catalog", type=Path)
-    listing.add_argument("--for-run", type=Path, help="只读检查在指定工单的选取情况与输入错配")
+    catalog.configure(sub)
     trace = sub.add_parser("report", help="核验作者材料发放和命令线索，默认要求正式交付")
     trace.add_argument("run", type=Path)
     trace.add_argument("version", choices=VERSIONS)
@@ -367,22 +294,14 @@ def configure(parser):
 
 
 def run(args):
-    if args.action == "pack":
-        print(pack(args.source, args.dest, args.name, args.kind, args.purpose, args.names, args.bind))
-        return
-    if args.action == "list":
-        _ordinary(args.catalog)
-        result = []
-        case = load_case(args.for_run.resolve()) if args.for_run else None
-        for p in sorted(args.catalog.glob("*/manifest.json")):
-            record = inspect(p.parent)
-            row = {**record, "directory": str(p.parent), "files": len(record["files"]),
-                   "sha256": _digest(record)}
-            if case:
-                row.update(selected=record in case.get("capabilities", []),
-                           mismatches=mismatches(record, case["inputs"]))
-            result.append(row)
-    else:
+    if args.action == "report":
         result = report(args.run.resolve(), args.version, args.study, unfinished=args.unfinished,
                         study_root=args.study_root)
-    print(json.dumps(result, indent=2, ensure_ascii=False))
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return
+    if args.action == "list" and args.for_run:
+        from .casefiles import load_case
+        case = load_case(args.for_run.resolve())
+        bindable = {k: v for k, v in case["inputs"].items() if BINDING.fullmatch(k)}
+        return catalog.run(args, inputs=bindable, chosen=case.get("capabilities", ()))
+    return catalog.run(args)

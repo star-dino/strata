@@ -12,9 +12,18 @@
 
 提供参考图和画面需求，选择从零建模或提供底模。Strata 通过 Codex CLI 分开制作与审核，交付一张静帧、可编辑场景和重建脚本。你可以查看相邻两版的匿名比较报告，也可以在干净目录中从源码重建场景。每个工单支持初稿和最多两轮返修。请自备角色素材。
 
-**正在探索 · 可复验的能力库**
+## 按任务选择入口
 
-我们先用 Blender 验证整套流程。通用核心保持精简，领域工具按需引入。计划由官方和社区作者分别维护各自的能力，复验结论绑定具体版本。当前版本仍在实验中，尚未提供社区目录或自动模型推荐。命令行和审核报告使用中文。
+| 你要做什么 | 从哪里开始 |
+| --- | --- |
+| 做一张静帧 | [快速开始](#快速开始)中先建单、预览，再决定是否派发制作和审核 |
+| 接手续作或找回旧稿 | 先查[工单状态](#如何接手已有工作)，区分[会话续接](docs/sessions.md)、[阶段源码](docs/workflows.md#阶段快照)与 [LayerFS 分支](docs/storage.md#分支与回退) |
+| 核验一次交付 | 在新目录[独立复渲和重建](#独立复现)，本地检查无需调用模型 |
+| 判断一项能力有没有用 | [先查已有轨迹](docs/experiments.md#从已有轨迹选择辅助)，需要新对照时用 `experiment plan` 锁定单一变量，再匿名比较 |
+| 连续验证多组对照 | 用 [`batch plan`](docs/batch.md) 预览已登记的实验对。核准计划后 `batch run` 才会消耗模型额度 |
+| 复用流程和结论 | 用 [`workflow`](docs/workflow-ledger.md) 记录版本、交接与选稿。复用结论前[核对复现声明](docs/experiments.md#复用结论前核对版本) |
+
+Blender 是第一个应用。也可以在没有 Blender 或模型登录的环境里运行[离线脚本](docs/steps.md)。工作流与本机批次仍在实验中，社区目录和自动模型推荐尚在规划。命令行和审核报告使用中文。
 
 [快速开始](#快速开始) · [版本与适配](#版本与适配) · [查看结果](#查看结果) · [看稿与返修](docs/creative-review.md) · [可选工作流](#可选工作流) · [配置](#配置) · [怎样验证一项能力](#怎样验证一项能力) · [项目方向](docs/direction.md) · [参与贡献](CONTRIBUTING.md) · [开发与测试](#开发与测试) · [MIT 许可](LICENSE)
 
@@ -42,7 +51,8 @@
 | 原底模和一份能重建造型的脚本 | 在原底模上[从阶段源码开始初稿](docs/workflows.md#从阶段源码开始初稿)，避免对成品重复施加脚本中的修改 |
 | 只喜欢旧稿的某个局部 | [记录人评](docs/workflows.md#作品资料库)，把核准的局部图和适用范围作为[作者材料](docs/workflows.md#按需给作者增加材料)。保留原审核结论 |
 | 已有正式交付 | [独立复现](#独立复现)或 `review`。有裁决后按[返修流程](#返修与版本对比)处理 |
-| 制作中断，已有部分源码 | 先看[中断恢复条件](#常见问题)，也可以[保存阶段快照](docs/workflows.md#阶段快照)留作本地研究 |
+| 制作中断，已有部分源码 | 先看[中断恢复条件](docs/sessions.md)。需要另开探索时可[保存阶段快照](docs/workflows.md#阶段快照) |
+| 从另一台机器取回存档 | 核对[备份清单与恢复步骤](docs/storage.md)，同一批次只由一台机器派发 |
 
 ## 快速开始
 
@@ -67,6 +77,8 @@ bash tests/run_tests.sh core
 | [Codex CLI](https://github.com/openai/codex) | 当前已接入的执行端（harness）。曾使用 0.179.0 测试隔离，0.180.0 通过 9 项离线隔离测试，未调用在线模型 | `[tools].codex` 或 `--codex` |
 | Antigravity CLI（AGY） | 计划接入，需要单独适配派发、事件和会话留存 | 尚无切换选项，`--codex` 只选择 Codex 安装 |
 | 模型与推理强度 | 依账号和执行端而定。一项能力的收益需按任务和模型分别验证 | `[model].name`、`reasoning_effort` 或 `--model`、`--effort` |
+
+在[版本与适配记录](docs/compatibility.md#现有记录)中查看分版本的隔离、批次和重建结果。批次测试使用真实 Blender 与 LayerFS，模型响应用离线程序模拟。
 
 **当前静帧流程的运行条件**
 
@@ -153,9 +165,13 @@ cat "$RUN/v0/result.md"
 
 每次派发和重试都有独立的私有会话。例如，首轮作者的原始事件在 `$RUN/v0/author/1/run.events.jsonl`，线程 ID 在同目录的 `status.json`，会话在 `$RUN/v0/author/session-1/sessions/`。盲审使用匿名暂存目录，结束后归档。请保留整个工单。需要续接时只选择已核对的线程 ID，不要把其他角色的会话交给审核员。旧临时会话无法从事件流补回。
 
+新工单默认允许复渲和干净重建的最大单通道差为 1/255（按全图所有像素的 RGBA 单点最大值计算，用来兜住同机同 GPU 的正常浮点舍入）。可在建单时用 `--max-channel-delta` 或项目配置 `[render].max_channel_delta` 设置 0 至 255 的整数；若项目使用了降噪器或软件/跨后端渲染且确认存在孤立边缘抖动，可在建单时显式放宽。超过限值会自动产生工程 P1 项触发返修，旧工单沿用原裁决规则。
+
 ## 查看结果
 
 先打开 `$RUN/v0/snapshot/render.png` 看成图，再阅读 `$RUN/v0/result.md`。要接入自己的工具，可读取同目录的 `decision.json`。
+
+要验证作者制作后能否发现问题，先封存首答，再复制该次会话和相应工作材料，在隔离副本上按原线程 ID 续接。另存后续事件流。全新会话的判断只能说明独立读图能力。会话、原始日志和续接记录仅限本地，禁止放入交付、作者输入或盲审包。
 
 ```text
 run-001/
@@ -264,11 +280,13 @@ cat "$WORK/reproduction-v0/package/comparison.json"
 
 **要判断一项能力的贡献，先看同一任务拿掉它会怎样。** 返修作者已看过上一版及反馈。相邻版本比较能说明作品改了什么，单独验证一项能力还需要独立对照。
 
-1. 先写下要改善的地方，以及一个不能损失的优点。例如检查侧面轮廓，同时保留正面神态。
-2. 分别准备基线和候选两个独立工单。固定输入、模型、推理强度和预算，只改变要验证的那一项。
+1. [先查已有轨迹](docs/experiments.md#从已有轨迹选择辅助)，看作者自行解决了什么。写下要改善的地方和一个不能损失的优点。例如检查侧面轮廓，同时保留正面神态。
+2. 需要新对照时，分别准备基线和候选两个独立工单。固定输入、模型、推理强度和预算，只改变要验证的那一项。
 3. 分开记录盲评偏好、工程复建结果、耗时和失败次数。没有改善、无法判断或出现退化，也值得提交。
 
-当前 CLI 自动比较同一工单的相邻版本。跨工单对照需要自行组织并隐藏版本映射。提交结果前请看[贡献指南](CONTRIBUTING.md)，维护分工和验证计划见[项目方向](docs/direction.md)。
+[单对实验](docs/experiments.md#在制作之前锁定对照)用 `experiment plan` 登记两份新工单。`experiment compare` 独立盲评两份初稿，结果只写入实验目录。`experiment report` 汇总证据，`experiment record` 留下取舍理由。
+
+[本机批次](docs/batch.md)只接收从原始输入起步、尚未派发的严格对照。`--jobs` 限制并行实验对数。遇到已识别的限流或缺证时停止领取新命令，在途任务可能继续。先查 `batch status`，核对用量和原工单后再继续。提交结果前请看[贡献指南](CONTRIBUTING.md)。
 
 ## 仓库结构
 
@@ -277,6 +295,7 @@ strata/
 ├── strata                       # 命令行入口
 ├── configs/                     # 本机和项目的 TOML 示例
 ├── docs/                        # 方向、适配、看稿与进阶工作流
+├── workflows/                   # 单次制作、分阶段交接和离线集成示例
 ├── CONTRIBUTING.md              # 贡献及实验要求
 ├── src/
 │   ├── cli.py                   # 建项与命令分发
@@ -286,11 +305,21 @@ strata/
 │       ├── dispatch/            # CLI 进程、事件记录和盲审材料打包
 │       ├── styles/              # 建单时可单独选择的作者风格指南
 │       ├── tools/               # Blender、几何检测和图像比较工具
+│       ├── files.py             # 文件清单与原子发布
+│       ├── catalog.py           # 能力包与摘要
+│       ├── codex.py             # Codex CLI 参数与运行时
+│       ├── steps.py             # 离线脚本执行与独立检查
+│       ├── workflow.py          # 流程声明、选择与执行记录
+│       ├── still.py             # 静帧交付与审核约定
+│       ├── still_workflow.py    # 静帧工单与跨阶段交接
 │       ├── settings.py          # 配置解析与参数校验
 │       ├── base.py              # 运行代码摘要和独立副本
 │       ├── checkpoint.py        # 阶段保存、试渲、核验和恢复
 │       ├── casefiles.py         # 工单输入和交付快照
 │       ├── capabilities.py      # 作者材料和使用记录
+│       ├── batch.py             # 本机实验批次、并发与停发
+│       ├── experiment.py        # 静帧对照、用量与取舍记录
+│       ├── provenance.py        # 脱敏复现声明与版本核验
 │       ├── controller.py        # 独立的研发主控会话
 │       ├── layerfs.py           # 作者历史与分支恢复
 │       ├── review_views.py      # 独立机位补渲和核验
@@ -318,7 +347,10 @@ strata/
 
 **运行中断后，可以直接重试吗？**
 
-先运行 `./strata status "$RUN"`。如果调度器仍持锁或进程还活着，请等待。仅当确认外部故障终止了首次调度、相关进程已退出且仍在原时限内，才在原 `draft`、`repair` 或 `review` 命令末尾加 `--recover-interrupted` 尝试恢复一次。例如 `./strata draft "$RUN" --recover-interrupted`。从阶段起步的版本已保存起点，恢复时可以省略 `--checkpoint`。恢复沿用原工单和截止时间，保留中断的事件流。新作者会话承接核验过的工作区和草稿，审核则沿用相同材料。已超时、已有终稿或原始记录缺失时无法补发。
+先运行 `./strata status "$RUN"`。确认首试因外部中断退出、锁已释放、仍在原时限内且没有终稿，再按[恢复条件](docs/sessions.md)核对证据。恢复会调用模型，最多补发一次，原始事件和首试会话保留。从阶段起步的版本已保存起点，恢复时可以省略 `--checkpoint`。
+
+- 普通作者首试有完整中断收据和会话摘要时，可在原 `draft` 或 `repair` 命令后加 `--resume-thread "$THREAD"`，显式选择已核验的线程。预登记对照的初稿禁用此方式。
+- 需要新会话时，在原命令后加 `--recover-interrupted`。作者承接核验过的工作区，`review` 和 `experiment compare` 只向新会话提供原审核材料。
 
 **哪些文件适合分享？**
 
@@ -326,7 +358,7 @@ strata/
 
 ## 开发与测试
 
-本地研发笔记可放在仓库根目录的 `private/`，由 Git 忽略，需单独备份。项目、素材和工单仍放在仓库外。发布源码时先核对 `git ls-tree -r --name-only HEAD` 的文件清单，再用 `git archive --format=zip --prefix=strata/ -o ../strata.zip HEAD` 导出已检查的提交。忽略规则对已跟踪的文件无效。
+项目、素材、工单、研发笔记和原始日志放在仓库外，单独备份。发布源码时先核对 `git ls-tree -r --name-only HEAD` 的文件清单，再用 `git archive --format=zip --prefix=strata/ -o ../strata.zip HEAD` 导出已检查的提交。忽略规则对已跟踪的文件无效。
 
 下列测试均不调用在线模型。`all` 包含 Linux 隔离测试，真实 Blender 测试需单独运行，使用上面导出的 `BLENDER_BIN` 或 PATH 中的 Blender。
 
@@ -335,6 +367,7 @@ bash tests/run_tests.sh core       # 建项与覆盖保护
 bash tests/run_tests.sh tools      # 几何和图像工具
 bash tests/run_tests.sh dispatch   # 模拟派发、事件校验与盲审打包
 bash tests/run_tests.sh pipeline   # 配置、模拟制作、审核、返修和作品资料库
+bash tests/run_tests.sh isolation  # Linux 隔离与恢复，LayerFS 实测条件见适配记录
 bash tests/run_tests.sh all        # 以上测试和真实隔离测试
 bash tests/run_tests.sh tools --real
 STRATA_TEST_LAYERFS="$(command -v layerfs)" bash tests/run_tests.sh pipeline
